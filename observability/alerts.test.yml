@@ -27,7 +27,7 @@ tests:
         exp_alerts:
           - exp_labels: {job: checkout-engine, instance: app, severity: warning}
             exp_annotations:
-              summary: "Outbox com eventos pendentes por mais de dois minutos"
+              summary: "Backlog da outbox acima de zero por dois minutos"
               description: "Verifique o poller, o banco e o Kafka."
       - eval_time: 3m30s
         alertname: OutboxPending
@@ -68,6 +68,45 @@ tests:
         exp_alerts: []
       - eval_time: 8m
         alertname: DeadLetterPublished
+        exp_alerts: []
+
+  - name: unavailable backlog metric
+    interval: 30s
+    input_series:
+      - series: 'up{job="checkout-engine",instance="app"}'
+        values: '1+0x8'
+      - series: 'melicore_outbox_pending{job="checkout-engine",instance="app"}'
+        values: '1 1 NaN NaN NaN 0+0x3'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: OutboxBacklogUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OutboxBacklogUnavailable
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Metrica de backlog da outbox indisponivel"
+              description: "Verifique o banco e a coleta de metricas da aplicacao."
+      - eval_time: 2m30s
+        alertname: OutboxBacklogUnavailable
+        exp_alerts: []
+
+  - name: missing backlog metric and target down
+    interval: 30s
+    input_series:
+      - series: 'up{job="checkout-engine",instance="app"}'
+        values: '1+0x3 0+0x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OutboxBacklogUnavailable
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Metrica de backlog da outbox indisponivel"
+              description: "Verifique o banco e a coleta de metricas da aplicacao."
+      - eval_time: 2m
+        alertname: OutboxBacklogUnavailable
         exp_alerts: []
 
   - name: consumer dlq events and counter reset
