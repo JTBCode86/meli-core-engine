@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeliCore - Checkout</title>
+<style>
+  :root { font-family:system-ui,Segoe UI,Arial,sans-serif; color:#25334a; background:#f4f6f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; }
+  header { background:#ffe600; padding:18px max(24px,calc((100% - 1040px)/2)); display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  .brand { font-weight:800; font-size:1.25rem; color:#17365f; text-decoration:none; }
+  nav a { color:#17365f; font-weight:600; }
+  main { max-width:1040px; margin:40px auto; padding:0 24px; }
+  .eyebrow { color:#2563b4; font-weight:700; font-size:.8rem; letter-spacing:.08em; text-transform:uppercase; }
+  h1 { font-size:clamp(1.8rem,4vw,2.7rem); margin:8px 0; color:#17365f; }
+  .intro { color:#52637b; margin:0 0 28px; line-height:1.5; }
+  .layout { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:start; }
+  .card { background:#fff; border:1px solid #dfe5ee; border-radius:14px; padding:24px; box-shadow:0 8px 24px #172f4a0a; }
+  h2 { margin:0 0 8px; color:#17365f; font-size:1.2rem; }
+  p { line-height:1.5; }
+  .hint { margin:0 0 20px; color:#52637b; font-size:.9rem; }
+  label { display:block; font-size:.9rem; font-weight:650; margin:16px 0 6px; }
+  input { width:100%; border:1px solid #aebbd0; border-radius:8px; padding:12px; font:inherit; color:inherit; }
+  input:focus { outline:3px solid #9cc9ff; border-color:#286bcc; }
+  button { background:#2563c4; border:0; border-radius:8px; color:white; padding:12px 18px; font:inherit; font-weight:700; cursor:pointer; margin-top:20px; }
+  button:disabled { opacity:.6; cursor:wait; }
+  button:hover:not(:disabled) { background:#174c9d; }
+  .secondary { background:#e9f1ff; color:#174c9d; margin-top:12px; }
+  .secondary:hover:not(:disabled) { background:#d4e5ff; }
+  .status { margin-top:20px; border-left:4px solid #2563c4; background:#f1f6ff; padding:14px; border-radius:4px; overflow-wrap:anywhere; }
+  .status.error { border-color:#be3347; background:#fff1f2; color:#8d1d2d; }
+  .status p { margin:4px 0; }
+  footer { margin-top:32px; color:#52637b; font-size:.85rem; }
+  @media(max-width:700px) { .layout { grid-template-columns:1fr; } header { padding:16px 24px; } main { margin:28px auto; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/checkout.html">MeliCore</a>
+  <nav><a href="/dashboard.html">Saúde dos serviços</a></nav>
+</header>
+<main>
+  <div class="eyebrow">Demonstração de checkout</div>
+  <h1>Acompanhe seu pedido</h1>
+  <p class="intro">Envie um checkout e acompanhe o processamento assíncrono. Estoque, pagamento e envio são simulados.</p>
+  <div class="layout">
+    <section class="card">
+      <h2>Criar checkout</h2>
+      <p class="hint">Informe os dados da compra de demonstração.</p>
+      <form id="checkout-form">
+        <label for="product">Identificador do produto</label>
+        <input id="product" name="product" value="PROD-MELI-01" required maxlength="100">
+        <label for="quantity">Quantidade</label>
+        <input id="quantity" name="quantity" type="number" min="1" max="2147483647" step="1" value="1" required>
+        <label for="amount">Valor total (R$)</label>
+        <input id="amount" name="amount" type="number" min="0.01" step="0.01" value="150.00" required>
+        <button id="submit" type="submit">Enviar checkout</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Consultar acompanhamento</h2>
+      <p class="hint">Use o identificador recebido ao criar o checkout.</p>
+      <form id="status-form">
+        <label for="workflow">Identificador do checkout</label>
+        <input id="workflow" name="workflow" placeholder="order-..." required>
+        <button class="secondary" type="submit">Consultar status</button>
+      </form>
+      <div id="status" class="status" role="status" aria-live="polite">
+        <strong>Aguardando consulta</strong>
+        <p>Após enviar um checkout, o acompanhamento será iniciado automaticamente.</p>
+      </div>
+    </section>
+  </div>
+  <footer>Projeto demonstrativo independente, sem vínculo oficial com o Mercado Livre.</footer>
+</main>
+<script>
+const checkoutForm = document.getElementById('checkout-form');
+const statusForm = document.getElementById('status-form');
+const statusBox = document.getElementById('status');
+const workflowInput = document.getElementById('workflow');
+const submit = document.getElementById('submit');
+let timer;
+let generation = 0;
+
+function showStatus(title, detail, isError = false) {
+  statusBox.className = isError ? 'status error' : 'status';
+  const heading = document.createElement('strong');
+  heading.textContent = title;
+  const message = document.createElement('p');
+  message.textContent = detail;
+  statusBox.replaceChildren(heading, message);
+}
+
+function startTracking(id) {
+  clearTimeout(timer);
+  const current = ++generation;
+  workflowInput.value = id;
+  showStatus('Consultando...', id);
+  track(id, current);
+}
+
+async function track(id, current) {
+  try {
+    const response = await fetch('/api/v1/checkout/' + encodeURIComponent(id));
+    if (!response.ok) {
+      const message = response.status === 404 ? 'Checkout não encontrado.' :
+        response.status === 400 ? 'Identificador inválido.' : 'Não foi possível consultar o checkout.';
+      throw new Error(message);
+    }
+    const data = await response.json();
+    if (current !== generation) return;
+    const titles = { PROCESSING: 'Em processamento', SUCCEEDED: 'Concluído', REJECTED: 'Não aprovado', FAILED: 'Processamento encerrado com falha' };
+    if (!Object.hasOwn(titles, data.status)) throw new Error('Status desconhecido recebido do servidor.');
+    showStatus(titles[data.status], data.result || id, data.status === 'REJECTED' || data.status === 'FAILED');
+    if (data.status === 'PROCESSING') timer = setTimeout(() => track(id, current), 3000);
+  } catch (error) {
+    if (current === generation) showStatus('Falha na consulta', error.message, true);
+  }
+}
+
+checkoutForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const product = document.getElementById('product').value.trim();
+  if (!product) {
+    showStatus('Dados inválidos', 'Informe o identificador do produto.', true);
+    return;
+  }
+  clearTimeout(timer);
+  const current = ++generation;
+  submit.disabled = true;
+  showStatus('Enviando checkout...', 'Aguarde a resposta da API.');
+  try {
+    const response = await fetch('/api/v1/checkout', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body:JSON.stringify({ productId:product, quantity:Number(document.getElementById('quantity').value), amount:Number(document.getElementById('amount').value) })
+    });
+    if (!response.ok) throw new Error('Não foi possível iniciar o checkout (HTTP ' + response.status + ').');
+    const location = response.headers.get('Location');
+    if (!location || !location.startsWith('/api/v1/checkout/order-')) {
+      throw new Error('Checkout aceito, mas a API não retornou o endereço de acompanhamento.');
+    }
+    if (current === generation) startTracking(location.substring('/api/v1/checkout/'.length));
+  } catch (error) {
+    if (current === generation) showStatus('Falha no envio', error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+statusForm.addEventListener('submit', event => {
+  event.preventDefault();
+  startTracking(workflowInput.value.trim());
+});
+</script>
+</body>
+</html>

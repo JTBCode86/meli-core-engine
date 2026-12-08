@@ -5,27 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeliCore - Saúde dos Serviços</title>
 <style>
-  :root { --bg:#0f172a; --card:#1e293b; --txt:#e2e8f0; --mut:#94a3b8; --up:#22c55e; --down:#ef4444; --unk:#f59e0b; }
+  :root { --bg:#f4f6f9; --card:#fff; --txt:#25334a; --mut:#52637b; --up:#22c55e; --down:#ef4444; --unk:#f59e0b; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
-  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
+  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin:-24px -24px 24px; padding:24px; background:#ffe600; color:#17365f; }
   h1 { margin:0; font-size:1.4rem; }
   h2 { margin:0 0 12px; font-size:.85rem; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:16px; }
-  .card { background:var(--card); border-radius:10px; padding:16px; }
+  .card { background:var(--card); border:1px solid #dfe5ee; border-radius:10px; padding:16px; }
   .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:.8rem; color:#0f172a; }
   .UP { background:var(--up); } .DOWN { background:var(--down); } .UNKNOWN, .OUT_OF_SERVICE { background:var(--unk); }
   .big { font-size:1.9rem; font-weight:700; }
-  .row { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid #334155; }
+  .row { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid #dfe5ee; }
   .row:last-child { border-bottom:0; }
   #updated { color:var(--mut); font-size:.85rem; }
-  a { color:#60a5fa; }
+  a { color:#174c9d; }
 </style>
 </head>
 <body>
 <header>
   <h1>MeliCore Checkout Engine &mdash; <span id="overall" class="badge UNKNOWN">...</span></h1>
-  <div id="updated">carregando...</div>
+  <div><a href="/checkout.html">Checkout</a> &middot; <span id="updated">carregando...</span></div>
 </header>
 
 <section class="grid" id="components"></section>
@@ -88,6 +88,7 @@ function render(data) {
 async function refresh() {
   try {
     const res = await fetch('/api/v1/observability/summary');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     render(await res.json());
   } catch (e) {
     badge($('overall'), 'DOWN');
