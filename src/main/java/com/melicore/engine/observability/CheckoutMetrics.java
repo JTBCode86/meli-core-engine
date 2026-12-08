@@ -12,6 +12,7 @@ public class CheckoutMetrics {
     public static final String CHECKOUT_REQUESTS = "melicore.checkout.requests";
     public static final String OUTBOX_EVENTS = "melicore.outbox.events";
     public static final String OUTBOX_PENDING = "melicore.outbox.pending";
+    public static final String CONSUMER_DLQ_PUBLISHED = "melicore.kafka.dlq.published";
     public static final String PAYMENTS = "melicore.payments";
 
     private final MeterRegistry registry;
@@ -21,6 +22,9 @@ public class CheckoutMetrics {
         Gauge.builder(OUTBOX_PENDING, outboxRepository, OutboxRepository::countByProcessedFalse)
                 .description("Eventos da outbox ainda não publicados")
                 .register(registry);
+        registry.counter(OUTBOX_EVENTS, "result", "failed");
+        registry.counter(OUTBOX_EVENTS, "result", "dlq");
+        registry.counter(CONSUMER_DLQ_PUBLISHED);
     }
 
     public void checkoutAccepted() {
@@ -37,6 +41,10 @@ public class CheckoutMetrics {
 
     public void outboxFailed() {
         registry.counter(OUTBOX_EVENTS, "result", "failed").increment();
+    }
+
+    public void consumerDeadLettered() {
+        registry.counter(CONSUMER_DLQ_PUBLISHED).increment();
     }
 
     public void paymentApproved() {

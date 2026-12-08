@@ -81,3 +81,15 @@ jobs:
         with:
           name: recovery-reports
           path: target/surefire-reports
+
+  alerts:
+    name: Prometheus alert rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate configuration and alert rules
+        run: |
+          docker run --rm -v "$PWD/observability:/etc/prometheus:ro" \
+            --entrypoint promtool prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/observability:/etc/prometheus:ro" \
+            --entrypoint promtool prom/prometheus:v2.53.0 test rules /etc/prometheus/alerts.test.yml

@@ -1,6 +1,7 @@
 package com.melicore.engine.config;
 
 import com.melicore.engine.saga.OrderActivitiesImpl;
+import com.melicore.engine.observability.CheckoutMetrics;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Tracer;
 import io.temporal.client.WorkflowClient;
@@ -8,6 +9,8 @@ import io.temporal.serviceclient.WorkflowServiceStubs;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.worker.WorkerFactory;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
@@ -15,8 +18,15 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.concurrent.CompletableFuture;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ConfigTest {
 
@@ -29,7 +39,7 @@ class ConfigTest {
         KafkaTemplate<String, String> template = config.kafkaTemplate();
         ConsumerFactory<String, String> consumer = config.consumerFactory();
         ConcurrentKafkaListenerContainerFactory<String, String> listener =
-                config.kafkaListenerContainerFactory(template);
+                config.kafkaListenerContainerFactory(config.deadLetterRecoverer(template, mock(CheckoutMetrics.class)));
 
         assertThat(producer.getConfigurationProperties()).containsEntry("acks", "all");
         assertThat(template.getProducerFactory()).isNotNull();
@@ -47,6 +57,21 @@ class ConfigTest {
         assertThat(events.name()).isEqualTo(KafkaTopicConfig.ORDERS_EVENTS_TOPIC);
         assertThat(dlq.name()).isEqualTo(KafkaTopicConfig.ORDERS_DLQ_TOPIC);
         assertThat(events.numPartitions()).isEqualTo(3);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedDlqPublicationIsNotCounted() {
+        KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
+        CheckoutMetrics metrics = mock(CheckoutMetrics.class);
+        when(template.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker unavailable")));
+        var recoverer = new KafkaConfig().deadLetterRecoverer(template, metrics);
+        var record = new ConsumerRecord<>("orders.events", 0, 0, "key", "value");
+
+        assertThatThrownBy(() -> recoverer.accept(record, null, new IllegalArgumentException("bad record")))
+                .isInstanceOf(org.springframework.kafka.KafkaException.class);
+        verify(metrics, never()).consumerDeadLettered();
     }
 
     @Test

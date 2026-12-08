@@ -2,6 +2,8 @@ package com.melicore.engine.observability;
 
 import com.melicore.engine.repository.OutboxRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheus.PrometheusConfig;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.common.KafkaFuture;
@@ -37,6 +39,20 @@ class ObservabilityTest {
     private final OutboxRepository repository = mock(OutboxRepository.class);
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final CheckoutMetrics metrics = new CheckoutMetrics(registry, repository);
+
+    @Test
+    void alertCountersExistBeforeFirstFailure() {
+        var prometheus = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        try {
+            new CheckoutMetrics(prometheus, repository);
+            assertThat(prometheus.scrape())
+                    .contains("melicore_outbox_events_total{result=\"failed\",} 0.0")
+                    .contains("melicore_outbox_events_total{result=\"dlq\",} 0.0")
+                    .contains("melicore_kafka_dlq_published_total 0.0");
+        } finally {
+            prometheus.close();
+        }
+    }
 
     @Test
     void metricsCountEveryOutcomeAndExposePendingGauge() {

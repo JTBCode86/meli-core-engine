@@ -34,6 +34,19 @@
       "id": 6, "type": "timeseries", "title": "Heap JVM (bytes)",
       "gridPos": { "x": 12, "y": 14, "w": 12, "h": 8 },
       "targets": [{ "refId": "A", "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})" }]
+    },
+    {
+      "id": 7, "type": "stat", "title": "Alertas operacionais ativos",
+      "gridPos": { "x": 0, "y": 22, "w": 6, "h": 6 },
+      "targets": [{ "refId": "A", "expr": "sum(ALERTS{alertstate=\"firing\",alertname=~\"CheckoutTargetDown|OutboxPending|OutboxPublishFailed|DeadLetterPublished\"}) or vector(0)" }]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Eventos publicados na DLQ / s",
+      "gridPos": { "x": 6, "y": 22, "w": 18, "h": 6 },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(melicore_outbox_events_total{result=\"dlq\"}[5m]))", "legendFormat": "outbox" },
+        { "refId": "B", "expr": "sum(rate(melicore_kafka_dlq_published_total[5m]))", "legendFormat": "consumidor" }
+      ]
     }
   ]
 }
