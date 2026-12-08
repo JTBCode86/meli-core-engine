@@ -47,10 +47,10 @@ public class CheckoutController {
             @Positive Integer quantity
     ) {}
 
-    public record CheckoutStatus(String workflowId, String status, String result, String productId,
+    public record CheckoutStatus(String workflowId, String status, String paymentStatus, String result, String productId,
                                  int quantity, BigDecimal amount, LocalDateTime createdAt) {
         static CheckoutStatus from(CheckoutOrder order) {
-            return new CheckoutStatus("order-" + order.getId(), order.getStatus(), order.getResult(),
+            return new CheckoutStatus("order-" + order.getId(), order.getStatus(), order.getPaymentStatus(), order.getResult(),
                     order.getProductId(), order.getQuantity(), order.getAmount(), order.getCreatedAt());
         }
     }

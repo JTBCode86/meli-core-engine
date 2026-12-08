@@ -18,7 +18,8 @@ public interface CheckoutOrderRepository extends JpaRepository<CheckoutOrder, UU
     Optional<CheckoutOrder> findByIdAndOwner(UUID id, String owner);
     Page<CheckoutOrder> findByOwnerOrderByCreatedAtDesc(String owner, Pageable pageable);
 
-    @Query("select o.id from CheckoutOrder o where o.status in ('PENDING', 'PROCESSING') order by o.createdAt")
+    @Query("select o.id from CheckoutOrder o where o.status in ('PENDING', 'PROCESSING') "
+            + "or (o.status = 'FAILED' and o.paymentStatus in ('PENDING', 'APPROVED')) order by o.createdAt")
     List<UUID> findPendingIds();
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

@@ -88,7 +88,7 @@ flowchart LR
 ```
 
 1. A API autentica a conta local e registra o pedido e a chave de idempotência no PostgreSQL. Ela retorna `202 Accepted` e o endereço de consulta.
-2. O reconciliador procura pedidos pendentes, inicia `OrderWorkflow` na fila `CHECKOUT_TASK_QUEUE` e grava o resultado no banco. Após uma interrupção, ele consulta o Temporal antes de tentar iniciar o mesmo identificador novamente.
+2. O reconciliador procura pedidos pendentes, inicia `OrderWorkflow` na fila `CHECKOUT_TASK_QUEUE` e grava o resultado no banco. Após uma interrupção, consulta o Temporal antes de tentar iniciar o mesmo identificador novamente. Em workflows encerrados com falha, também reconcilia o pagamento local.
 3. O worker executa as atividades simuladas de reserva de estoque, pagamento e geração de etiqueta. Em falhas previstas, o workflow aciona compensações simuladas.
 4. A aprovação ou o estorno atualiza o estado de pagamento do pedido e grava o evento correspondente na mesma transação PostgreSQL. O poller publica no Kafka ou tenta a DLQ; se ambas as publicações falharem, o evento permanece pendente.
 5. O consumidor valida e deduplica os eventos, mantendo uma projeção persistente de pagamentos. Falhas após novas tentativas vão para a DLQ; o replay é manual.
@@ -168,6 +168,7 @@ O segundo comando retorna o histórico paginado da conta local. Exemplo de consu
 {
   "workflowId": "order-00000000-0000-0000-0000-000000000000",
   "status": "SUCCEEDED",
+  "paymentStatus": "APPROVED",
   "result": "SUCCESS - Pedido processado e etiqueta gerada: MELI-LABEL-EXEMPLO",
   "productId": "PROD-MELI-01",
   "quantity": 1,
@@ -186,6 +187,8 @@ O segundo comando retorna o histórico paginado da conta local. Exemplo de consu
 | `UNKNOWN` | Estado não pôde ser determinado; exige verificação manual. |
 
 Identificador inválido retorna `400`; checkout inexistente ou de outra conta retorna `404`. O identificador da conta autenticada é usado como proprietário. O campo legado `customerId`, quando enviado, não determina o proprietário do pedido.
+
+`paymentStatus` informa o estado local do pagamento: `PENDING`, `APPROVED`, `DECLINED`, `REFUNDED` ou `REVIEW`. Quando o workflow termina com falha, o reconciliador estorna automaticamente uma aprovação registrada, de forma simulada. Se não houver decisão registrada, ele marca `REVIEW` para análise manual; isso é conservador e também pode ocorrer se o pagamento nem chegou a ser iniciado. O mesmo tratamento alcança pedidos antigos com status `FAILED` e pagamento pendente ou aprovado. A interface destaca os estados `REVIEW` e `REFUNDED`.
 
 Pedidos e resultados reconciliados ficam no PostgreSQL. A recuperação de um workflow cujo início foi confirmado pelo Temporal, mas não salvo no banco, depende de o histórico ainda estar disponível no Temporal. Se um workflow já marcado como iniciado não for encontrado, o pedido recebe `UNKNOWN` e não é reiniciado automaticamente.
 
@@ -251,7 +254,7 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 - Há uma única conta local de demonstração, com HTTP Basic e CSRF; não há cadastro, papéis separados, TLS ou provedor de identidade. Os endpoints de health e Prometheus permanecem sem autenticação. Temporal UI, Grafana e demais serviços do Compose não são protegidos por essa conta. Mantenha todo o ambiente em rede controlada; não o exponha em produção.
 - O estado de pagamento e a outbox são atômicos no PostgreSQL, mas Kafka e banco não compartilham transação: a entrega é **at-least-once**, não exactly-once. Falhas ou confirmações incertas podem gerar duplicatas, inclusive na DLQ. A projeção é eventualmente consistente e sua deduplicação não protege efeitos externos.
 - O bloqueio do pedido serializa tentativas locais de pagamento e mantém uma transação aberta durante a chamada ao gateway simulado. Em uma integração real isso pode reduzir throughput e não impede cobrança duplicada após falha entre a resposta do provedor e o commit.
-- Uma atividade de pagamento pode concluir no banco sem que o workflow receba a confirmação; se todas as tentativas se esgotarem, o workflow pode não executar o estorno. O reconciliador não resolve essa ambiguidade de pagamento.
+- Se um workflow falhar sem receber a confirmação de uma aprovação já gravada, o reconciliador realiza o estorno simulado e grava o evento na mesma transação. Tentativas tardias não iniciam pagamentos depois de o pedido ser marcado como `FAILED`. Não há consulta a provedor real: `REVIEW` exige investigação manual e não comprova se houve cobrança externa. Não existe interface para resolver esses casos automaticamente.
 - O poller não coordena a seleção da outbox entre múltiplas instâncias; executá-las simultaneamente pode aumentar as publicações duplicadas.
 - A migração marca como aprovados pedidos antigos com evento de aprovação na outbox; ela não reconstrói estornos simulados anteriores nem a projeção histórica. Eventos já removidos do Kafka pela retenção não serão automaticamente reprojetados.
 - A publicação na DLQ marca o evento da outbox como processado; o diagnóstico e o replay são manuais. Não há gestão de permissões de operador, auditoria de replay ou política automatizada de retenção e tratamento da DLQ.

@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CheckoutReconcilerTest {
@@ -55,7 +56,7 @@ class CheckoutReconcilerTest {
             callback.accept(new SimpleTransactionStatus());
             return null;
         }).when(transactions).executeWithoutResult(any());
-        reconciler = new CheckoutReconciler(repository, env.getWorkflowClient(), transactions);
+        reconciler = new CheckoutReconciler(repository, env.getWorkflowClient(), transactions, activities);
     }
 
     @AfterEach
@@ -101,6 +102,18 @@ class CheckoutReconcilerTest {
         env.getWorkflowClient().newUntypedWorkflowStub("order-" + order.getId()).terminate("test");
         reconciler.reconcile();
         assertThat(order.getStatus()).isEqualTo("FAILED");
+        assertThat(order.getPaymentStatus()).isEqualTo("REVIEW");
+    }
+
+    @Test
+    void compensatesConfirmedPaymentWhenWorkflowTerminates() {
+        worker.suspendPolling();
+        reconciler.reconcile();
+        order.setPaymentStatus("APPROVED");
+        env.getWorkflowClient().newUntypedWorkflowStub("order-" + order.getId()).terminate("test");
+        reconciler.reconcile();
+        assertThat(order.getStatus()).isEqualTo("FAILED");
+        verify(activities).refundPayment(order.getId().toString(), 10.0);
     }
 
     @Test
