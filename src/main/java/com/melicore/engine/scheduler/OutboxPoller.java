@@ -90,7 +90,7 @@ public class OutboxPoller {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Publicação interrompida", e);
-        } catch (ExecutionException | TimeoutException | KafkaException e) {
+        } catch (ExecutionException | TimeoutException | KafkaException | org.springframework.kafka.KafkaException e) {
             Span.current().setStatus(StatusCode.ERROR);
             log.error("[OUTBOX POLLER] Falha ao publicar evento {} em {}", event.getId(), topic, e);
             return false;
