@@ -100,6 +100,29 @@ jobs:
           name: recovery-reports
           path: target/surefire-reports
 
+  load:
+    name: Isolated didactic load
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Test isolated didactic load
+        env:
+          MELICORE_REAL_RECOVERY_TESTS: 'true'
+          MELICORE_LOAD_TESTS: 'true'
+        run: mvn -B -ntp -Dtest=RealServiceRecoveryIntegrationTest#isolatedConcurrentCheckoutLoadMeetsDidacticThresholds test
+      - name: Upload load test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-reports
+          path: target/surefire-reports
+
   alerts:
     name: Prometheus alert rules
     runs-on: ubuntu-latest
@@ -111,3 +134,8 @@ jobs:
             --entrypoint promtool prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
           docker run --rm -v "$PWD/observability:/etc/prometheus:ro" \
             --entrypoint promtool prom/prometheus:v2.53.0 test rules /etc/prometheus/alerts.test.yml
+          docker run --rm -v "$PWD/observability:/etc/alertmanager:ro" \
+            --entrypoint amtool prom/alertmanager:v0.27.0 check-config /etc/alertmanager/alertmanager.yml
+          node --test observability/alert-receiver.test.js
+      - name: Test alert notifications
+        run: bash tests/alerting/smoke.sh

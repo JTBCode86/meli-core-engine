@@ -14,6 +14,7 @@ import com.melicore.engine.service.CheckoutOrderService;
 import com.melicore.engine.service.CheckoutReconciler;
 import com.melicore.engine.service.DeadLetterReplayService;
 import com.melicore.engine.service.PaymentProjectionService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.temporal.client.WorkflowClient;
@@ -39,6 +40,7 @@ import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.utils.ContainerTestUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -58,13 +60,23 @@ import java.math.BigDecimal;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.net.CookieManager;
+import java.net.ConnectException;
 import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -128,7 +140,7 @@ class RealServiceRecoveryIntegrationTest {
         }
         PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15-alpine")
                 .withDatabaseName("melicore").withUsername("postgres").withPassword("recovery-test")
-                .withUrlParam("socketTimeout", "2").withUrlParam("connectTimeout", "2")
+                .withUrlParam("socketTimeout", "5").withUrlParam("connectTimeout", "2")
                 .withNetwork(NETWORK).withNetworkAliases("postgres");
         postgres.setPortBindings(List.of("127.0.0.1:" + port + ":5432"));
         return postgres;
@@ -139,8 +151,15 @@ class RealServiceRecoveryIntegrationTest {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.flyway.url", RealServiceRecoveryIntegrationTest::migrationUrl);
+        registry.add("spring.flyway.user", POSTGRES::getUsername);
+        registry.add("spring.flyway.password", POSTGRES::getPassword);
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
         registry.add("temporal.target", () -> TEMPORAL.getHost() + ":" + TEMPORAL.getMappedPort(7233));
+    }
+
+    private static String migrationUrl() {
+        return POSTGRES.getJdbcUrl().replace("socketTimeout=5", "socketTimeout=30");
     }
 
     @TestConfiguration
@@ -176,6 +195,7 @@ class RealServiceRecoveryIntegrationTest {
     @Autowired CheckoutMetrics metrics;
     @Autowired Tracer tracer;
     @Autowired TransactionTemplate transactions;
+    @Autowired JdbcTemplate jdbc;
     @Autowired KafkaTemplate<String, String> kafka;
     @Autowired ConsumerFactory<String, String> consumers;
     @Autowired DeadLetterReplayService replay;
@@ -387,15 +407,30 @@ class RealServiceRecoveryIntegrationTest {
         when(succeeding.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
         try {
             transactions.executeWithoutResult(status ->
-                    new OutboxPoller(outbox, failing, metrics, tracer).pollOutboxEvents());
+            {
+                jdbc.execute("SELECT pg_sleep(1)");
+                new OutboxPoller(outbox, failing, metrics, tracer).pollOutboxEvents();
+                Integer updatedAfterStart = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE last_attempted_at > "
+                                + "CURRENT_TIMESTAMP + INTERVAL '0.5' SECOND", Integer.class);
+                assertThat(updatedAfterStart).isGreaterThanOrEqualTo(25);
+            });
             assertThat(outbox.findAllById(ids)).noneMatch(OutboxEvent::isProcessed);
             List<OutboxEvent> nextBatch = transactions.execute(status -> outbox.findPendingBatchForUpdate());
-            assertThat(nextBatch).isNotNull().hasSize(25);
+            assertThat(nextBatch).isNotNull().hasSize(1);
             assertThat(nextBatch.get(0).getId()).isEqualTo(events.get(25).getId());
             transactions.executeWithoutResult(status ->
                     new OutboxPoller(outbox, succeeding, metrics, tracer).pollOutboxEvents());
             assertThat(outbox.findById(events.get(25).getId()).orElseThrow().isProcessed()).isTrue();
-            assertThat(outbox.findAllById(ids).stream().filter(OutboxEvent::isProcessed)).hasSize(25);
+            assertThat(outbox.findAllById(ids).stream().filter(OutboxEvent::isProcessed)).hasSize(1);
+            List<OutboxEvent> coolingDown = transactions.execute(status -> outbox.findPendingBatchForUpdate());
+            assertThat(coolingDown).isEmpty();
+            jdbc.update("UPDATE outbox_events SET last_attempted_at = CURRENT_TIMESTAMP - INTERVAL '31' SECOND "
+                    + "WHERE id IN (" + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ")",
+                    ids.toArray());
+            transactions.executeWithoutResult(status ->
+                    new OutboxPoller(outbox, succeeding, metrics, tracer).pollOutboxEvents());
+            assertThat(outbox.findAllById(ids)).allMatch(OutboxEvent::isProcessed);
         } finally {
             outbox.deleteAllByIdInBatch(ids);
         }
@@ -466,6 +501,185 @@ class RealServiceRecoveryIntegrationTest {
             assertThat(consumer.endOffsets(dlq)).isEqualTo(dlqEnd);
         } finally {
             listeners.getListenerContainers().forEach(container -> container.resume());
+        }
+    }
+
+    @Test
+    @Order(7)
+    void applicationProcessCrashAfterAcknowledgementIsRecovered() throws Exception {
+        CheckoutOrder order = createOrder();
+        assertThat(activities.processPayment(order.getId().toString(), 10.0)).isTrue();
+        UUID eventId = outbox.findByProcessedFalse().stream()
+                .filter(event -> event.getAggregateId().equals(order.getId().toString()))
+                .findFirst().orElseThrow().getId();
+        List<TopicPartition> partitions = List.of(
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 0),
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 1),
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 2));
+        Path output = Files.createTempFile("outbox-crash-process-", ".log");
+        Process child = null;
+        listeners.getListenerContainers().forEach(container -> container.pause());
+        try (Consumer<String, String> consumer = consumers.createConsumer()) {
+            await().atMost(Duration.ofSeconds(20)).until(() ->
+                    listeners.getListenerContainers().stream().allMatch(container -> container.isContainerPaused()));
+            consumer.assign(partitions);
+            consumer.seekToEnd(partitions);
+            partitions.forEach(consumer::position);
+            child = startPollerProcess(output, true);
+            assertThat(child.waitFor(120, TimeUnit.SECONDS)).as("child startup and abrupt exit").isTrue();
+            assertThat(child.exitValue()).as(Files.readString(output)).isEqualTo(42);
+            assertThat(Files.readString(output)).contains("CRASH_AFTER_PUBLISH");
+            assertThat(outbox.findById(eventId).orElseThrow().isProcessed()).isFalse();
+            child = startPollerProcess(output, false);
+            assertThat(child.waitFor(120, TimeUnit.SECONDS)).as("replacement process").isTrue();
+            assertThat(child.exitValue()).as(Files.readString(output)).isZero();
+            assertThat(Files.readString(output)).contains("PUBLISH_COMMITTED");
+            assertThat(outbox.findById(eventId).orElseThrow().isProcessed()).isTrue();
+            List<ConsumerRecord<String, String>> copies = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                consumer.poll(Duration.ofSeconds(1)).forEach(item -> {
+                    if (order.getId().toString().equals(item.key())) copies.add(item);
+                });
+                assertThat(copies).hasSize(2);
+            });
+            assertThat(copies).allSatisfy(copy ->
+                    assertThat(new String(copy.headers().lastHeader(PaymentProjectionService.EVENT_ID_HEADER).value(),
+                            StandardCharsets.UTF_8)).isEqualTo(eventId.toString()));
+            listeners.getListenerContainers().forEach(container -> container.resume());
+            await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+                assertThat(processed.findById(eventId)).isPresent();
+                assertThat(projections.findById(order.getId())).isPresent();
+                for (ConsumerRecord<String, String> copy : copies) {
+                    var committed = consumer.committed(new TopicPartition(copy.topic(), copy.partition()));
+                    assertThat(committed).isNotNull();
+                    assertThat(committed.offset()).isGreaterThan(copy.offset());
+                }
+            });
+            assertThat(processed.findAllById(List.of(eventId))).hasSize(1);
+        } finally {
+            if (child != null && child.isAlive()) child.destroyForcibly().waitFor();
+            listeners.getListenerContainers().forEach(container -> container.resume());
+            deleteProcessLog(output);
+        }
+    }
+
+    private Process startPollerProcess(Path output, boolean crash) throws IOException {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        return new ProcessBuilder(java, "-Dmelicore.test.haltAfterPublish=" + crash,
+                "-cp", System.getProperty("surefire.test.class.path"), OutboxCrashProcess.class.getName(),
+                "--spring.profiles.active=test", "--server.port=0",
+                "--melicore.outbox.poller.enabled=false",
+                "--spring.flyway.enabled=true", "--spring.jpa.hibernate.ddl-auto=validate",
+                "--spring.datasource.driver-class-name=org.postgresql.Driver",
+                "--spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect",
+                "--spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.PostgreSQLDialect",
+                "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+                "--spring.datasource.username=" + POSTGRES.getUsername(),
+                "--spring.datasource.password=" + POSTGRES.getPassword(),
+                "--spring.flyway.url=" + migrationUrl(),
+                "--spring.flyway.user=" + POSTGRES.getUsername(),
+                "--spring.flyway.password=" + POSTGRES.getPassword(),
+                "--spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
+                "--temporal.target=" + TEMPORAL.getHost() + ":" + TEMPORAL.getMappedPort(7233))
+                .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+    }
+
+    @Test
+    @Order(8)
+    @EnabledIfEnvironmentVariable(named = "MELICORE_LOAD_TESTS", matches = "true")
+    void isolatedConcurrentCheckoutLoadMeetsDidacticThresholds() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = socket.getLocalPort();
+        }
+        Path output = Files.createTempFile("checkout-load-process-", ".log");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process app = new ProcessBuilder(java, "-cp", System.getProperty("surefire.test.class.path"),
+                CheckoutEngineApplication.class.getName(),
+                "--spring.profiles.active=test", "--server.port=" + port,
+                "--spring.flyway.enabled=true", "--spring.jpa.hibernate.ddl-auto=validate",
+                "--spring.datasource.driver-class-name=org.postgresql.Driver",
+                "--spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect",
+                "--spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.PostgreSQLDialect",
+                "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+                "--spring.datasource.username=" + POSTGRES.getUsername(),
+                "--spring.datasource.password=" + POSTGRES.getPassword(),
+                "--spring.flyway.url=" + migrationUrl(),
+                "--spring.flyway.user=" + POSTGRES.getUsername(),
+                "--spring.flyway.password=" + POSTGRES.getPassword(),
+                "--spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
+                "--temporal.target=" + TEMPORAL.getHost() + ":" + TEMPORAL.getMappedPort(7233),
+                "--temporal.worker.enabled=true", "--melicore.checkout.reconciler.enabled=true",
+                "--melicore.kafka.consumer.enabled=true")
+                .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        var executor = Executors.newFixedThreadPool(8);
+        try {
+            URI base = URI.create("http://127.0.0.1:" + port);
+            HttpClient probe = HttpClient.newHttpClient();
+            await().atMost(Duration.ofSeconds(120)).until(() -> {
+                if (!app.isAlive()) throw new IllegalStateException(Files.readString(output));
+                try {
+                    return probe.send(HttpRequest.newBuilder(base.resolve("/actuator/health/liveness"))
+                            .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding())
+                            .statusCode() == 200;
+                } catch (ConnectException | HttpTimeoutException e) {
+                    return false;
+                }
+            });
+            String authorization = "Basic " + Base64.getEncoder()
+                    .encodeToString("test-user:test-only-password".getBytes(StandardCharsets.UTF_8));
+            var start = new CountDownLatch(1);
+            List<java.util.concurrent.Future<List<LoadResult>>> workers = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                workers.add(executor.submit(() -> {
+                    HttpClient client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+                    HttpResponse<String> csrf = client.send(HttpRequest.newBuilder(base.resolve("/api/v1/csrf"))
+                            .header("Authorization", authorization).GET().build(), HttpResponse.BodyHandlers.ofString());
+                    if (csrf.statusCode() != 200) throw new IllegalStateException("CSRF HTTP " + csrf.statusCode());
+                    var token = new ObjectMapper().readTree(csrf.body());
+                    start.await();
+                    List<LoadResult> results = new ArrayList<>();
+                    for (int j = 0; j < 10; j++) {
+                        HttpRequest request = HttpRequest.newBuilder(base.resolve("/api/v1/checkout"))
+                                .timeout(Duration.ofSeconds(10)).header("Authorization", authorization)
+                                .header("Content-Type", "application/json")
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .header(token.get("headerName").asText(), token.get("token").asText())
+                                .POST(HttpRequest.BodyPublishers.ofString(
+                                        "{\"productId\":\"load-test\",\"quantity\":1,\"amount\":10.00}")).build();
+                        long before = System.nanoTime();
+                        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                        results.add(new LoadResult(response.statusCode(), Duration.ofNanos(System.nanoTime() - before)));
+                    }
+                    return results;
+                }));
+            }
+            start.countDown();
+            List<LoadResult> results = new ArrayList<>();
+            for (var worker : workers) results.addAll(worker.get(120, TimeUnit.SECONDS));
+            long accepted = results.stream().filter(result -> result.status() == 202).count();
+            List<Long> latencies = results.stream().map(result -> result.duration().toMillis()).sorted().toList();
+            long p95 = latencies.get((int) Math.ceil(latencies.size() * 0.95) - 1);
+            System.out.printf("Load: %d/80 accepted; p95=%dms%n", accepted, p95);
+            assertThat(results).hasSize(80);
+            assertThat(accepted).isGreaterThanOrEqualTo(76);
+            assertThat(p95).isLessThan(3000);
+        } finally {
+            executor.shutdownNow();
+            app.destroy();
+            if (!app.waitFor(10, TimeUnit.SECONDS)) app.destroyForcibly().waitFor();
+            deleteProcessLog(output);
+        }
+    }
+
+    private record LoadResult(int status, Duration duration) {}
+
+    private static void deleteProcessLog(Path output) throws IOException {
+        try {
+            Files.deleteIfExists(output);
+        } catch (java.nio.file.FileSystemException e) {
+            System.err.println("Could not remove child process log immediately: " + e);
+            output.toFile().deleteOnExit();
         }
     }
 }

@@ -105,6 +105,31 @@ services:
       - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
     depends_on:
       - checkout-engine
+      - alertmanager
+    networks:
+      - melicore-net
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      - alert-receiver
+    networks:
+      - melicore-net
+
+  alert-receiver:
+    image: node:22-alpine
+    user: node
+    command: ["node", "/app/receiver.js"]
+    volumes:
+      - ./observability/alert-receiver.js:/app/receiver.js:ro
     networks:
       - melicore-net
 
@@ -135,6 +160,7 @@ services:
 
 volumes:
   postgres_data:
+  alertmanager_data:
 
 networks:
   melicore-net:
