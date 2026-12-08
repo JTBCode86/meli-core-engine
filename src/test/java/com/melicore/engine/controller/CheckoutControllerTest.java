@@ -79,11 +79,13 @@ class CheckoutControllerTest {
     @Test
     void servesOwnedOrderAndHistory() throws Exception {
         CheckoutOrder order = new CheckoutOrder("test-user", "key", "p", 2, new BigDecimal("10.00"));
+        order.setPaymentStatus("REVIEW");
         when(orders.find("test-user", order.getId())).thenReturn(order);
         when(orders.history(eq("test-user"), any())).thenReturn(new PageImpl<>(List.of(order)));
         var auth = httpBasic("test-user", "test-only-password");
         mvc.perform(get("/api/v1/checkout/order-" + order.getId()).with(auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.paymentStatus").value("REVIEW"))
                 .andExpect(jsonPath("$.productId").value("p"));
         mvc.perform(get("/api/v1/checkout").with(auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].workflowId").value("order-" + order.getId()));

@@ -2,6 +2,7 @@ package com.melicore.engine.service;
 
 import com.melicore.engine.domain.CheckoutOrder;
 import com.melicore.engine.repository.CheckoutOrderRepository;
+import com.melicore.engine.saga.OrderActivities;
 import com.melicore.engine.saga.OrderWorkflow;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -31,11 +32,14 @@ public class CheckoutReconciler {
     private final CheckoutOrderRepository repository;
     private final WorkflowClient client;
     private final TransactionTemplate transactions;
+    private final OrderActivities activities;
 
-    public CheckoutReconciler(CheckoutOrderRepository repository, WorkflowClient client, TransactionTemplate transactions) {
+    public CheckoutReconciler(CheckoutOrderRepository repository, WorkflowClient client, TransactionTemplate transactions,
+                              OrderActivities activities) {
         this.repository = repository;
         this.client = client;
         this.transactions = transactions;
+        this.activities = activities;
     }
 
     @Scheduled(fixedDelayString = "${melicore.checkout.reconciler.delay-ms:5000}")
@@ -50,6 +54,10 @@ public class CheckoutReconciler {
     }
 
     private void reconcileOrder(CheckoutOrder order) {
+        if ("FAILED".equals(order.getStatus())) {
+            reconcileFailedPayment(order);
+            return;
+        }
         if (!order.getStatus().equals("PENDING") && !order.getStatus().equals("PROCESSING")) {
             return;
         }
@@ -79,6 +87,7 @@ public class CheckoutReconciler {
                     || status == WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_TIMED_OUT) {
                 order.setStatus("FAILED");
                 order.setResult("Workflow encerrado: " + status.name());
+                reconcileFailedPayment(order);
             } else {
                 order.setStatus("UNKNOWN");
                 order.setResult("Estado do workflow não reconhecido: " + status.name());
@@ -104,6 +113,16 @@ public class CheckoutReconciler {
                 log.info("Workflow {} já iniciado; reconciliando na próxima execução", workflowId);
             }
             order.setStatus("PROCESSING");
+        }
+    }
+
+    private void reconcileFailedPayment(CheckoutOrder order) {
+        if ("APPROVED".equals(order.getPaymentStatus())) {
+            activities.refundPayment(order.getId().toString(), order.getAmount().doubleValue());
+            log.info("Estorno simulado reconciliado para o checkout {}", order.getId());
+        } else if ("PENDING".equals(order.getPaymentStatus())) {
+            order.setPaymentStatus("REVIEW");
+            log.warn("Resultado do pagamento do checkout {} requer verificação manual", order.getId());
         }
     }
 }

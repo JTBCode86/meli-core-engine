@@ -54,6 +54,9 @@ public class OrderActivitiesImpl implements OrderActivities {
     public boolean processPayment(String orderId, Double amount) {
         log.info("[SAGA] Processando pagamento de {} para o pedido {}", amount, orderId);
         CheckoutOrder order = lockedOrder(orderId, amount);
+        if ("FAILED".equals(order.getStatus())) {
+            throw new IllegalStateException("Pagamento não pode ser processado para um workflow encerrado");
+        }
         if ("APPROVED".equals(order.getPaymentStatus())) {
             return true;
         }
