@@ -265,7 +265,19 @@ Os testes de recuperação exercitam:
 - Temporal: um cliente aponta para um endpoint local que não responde; o pedido permanece pendente e depois é reconciliado usando o ambiente de teste do Temporal.
 - Banco: uma falha de aquisição de conexão é injetada no H2, tanto na criação de checkout quanto no processamento de evento. Neste último caso, após as tentativas, o evento vai à DLQ e o replay manual, repetido após a recuperação, preserva a projeção e a deduplicação.
 
-Esses cenários usam dependências isoladas ou falhas injetadas, sem interromper os serviços do Compose. Não substituem testes de reinicialização de processos, perda de dados, concorrência distribuída ou recuperação em PostgreSQL, Kafka e Temporal reais.
+Esses cenários usam dependências isoladas ou falhas injetadas, sem interromper os serviços do Compose.
+
+Há também testes optativos de recuperação com PostgreSQL 15, Kafka e Temporal reais em contêineres descartáveis criados pelo Testcontainers. Cada cenário pausa e retoma apenas o contêiner de teste: Kafka mantém o evento pendente na outbox e depois o publica; Temporal retoma a reconciliação do pedido; PostgreSQL causa retries e envio à DLQ, seguido de replay repetido e idempotente. Os testes usam timeouts reduzidos no produtor Kafka e no cliente PostgreSQL para tornar as falhas observáveis.
+
+Para executá-los localmente, com Docker disponível:
+
+```powershell
+$env:MELICORE_REAL_RECOVERY_TESTS = "true"
+mvn -B -ntp "-Dtest=RealServiceRecoveryIntegrationTest" test
+Remove-Item Env:MELICORE_REAL_RECOVERY_TESTS
+```
+
+O CI também executa esses cenários separadamente. A pausa não equivale a uma reinicialização ou perda de dados: os testes não comprovam recuperação após crash, durabilidade em disco, alta disponibilidade ou concorrência distribuída.
 
 O teste adicional de migração PostgreSQL é executado quando `MELICORE_TEST_POSTGRES_URL` e `MELICORE_TEST_POSTGRES_PASSWORD` são definidos. Use exclusivamente um banco descartável e vazio: o teste aplica migrações e insere registros.
 
@@ -282,7 +294,7 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 
 ## CI e releases
 
-- `.github/workflows/ci.yml`: testes, gate de cobertura, relatórios e build da imagem Docker em pushes e PRs para `main`.
+- `.github/workflows/ci.yml`: testes, gate de cobertura, recuperação com contêineres isolados, relatórios e build da imagem Docker em pushes e PRs para `main`.
 - `.github/workflows/release.yml`: uma tag `vX.Y.Z` dispara verificação, publicação da imagem no GHCR e criação de uma GitHub Release com o JAR. A release não constitui, por si só, um deploy.
 
 ## Limitações e segurança
