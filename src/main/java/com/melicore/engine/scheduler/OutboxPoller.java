@@ -2,6 +2,8 @@ package com.melicore.engine.scheduler;
 
 import com.melicore.engine.config.KafkaTopicConfig;
 import com.melicore.engine.domain.OutboxEvent;
+import com.melicore.engine.observability.CheckoutMetrics;
+import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.repository.OutboxRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,10 +21,13 @@ public class OutboxPoller {
 
     private final OutboxRepository outboxRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final CheckoutMetrics metrics;
 
-    public OutboxPoller(OutboxRepository outboxRepository, KafkaTemplate<String, String> kafkaTemplate) {
+    public OutboxPoller(OutboxRepository outboxRepository, KafkaTemplate<String, String> kafkaTemplate,
+                        CheckoutMetrics metrics) {
         this.outboxRepository = outboxRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.metrics = metrics;
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -43,7 +48,7 @@ public class OutboxPoller {
 
                 event.setProcessed(true);
                 outboxRepository.save(event);
-
+                metrics.outboxPublished();
                 log.info("[OUTBOX POLLER] Evento {} publicado com sucesso no tópico {} (Kafka)", event.getId(), KafkaTopicConfig.ORDERS_EVENTS_TOPIC);
             } catch (Exception e) {
                 log.error("[OUTBOX POLLER] Erro ao publicar evento {} no tópico principal. Redirecionando para DLQ: {}", event.getId(), e.getMessage());
@@ -54,9 +59,11 @@ public class OutboxPoller {
                     
                     event.setProcessed(true); // Marca como processado via DLQ para não reter o poller
                     outboxRepository.save(event);
+                    metrics.outboxDeadLettered();
                     
                     log.warn("[OUTBOX POLLER] Evento {} gravado na DLQ ({}) com sucesso.", event.getId(), KafkaTopicConfig.ORDERS_DLQ_TOPIC);
                 } catch (Exception dlqException) {
+                    metrics.outboxFailed();
                     log.error("[OUTBOX POLLER] CRÍTICO: Falha ao gravar evento {} na DLQ: {}", event.getId(), dlqException.getMessage());
                 }
             }

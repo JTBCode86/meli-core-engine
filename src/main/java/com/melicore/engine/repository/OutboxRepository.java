@@ -12,4 +12,6 @@ public interface OutboxRepository extends JpaRepository<OutboxEvent, UUID> {
     
     // Método utilizado pelo OutboxPoller para buscar eventos pendentes
     List<OutboxEvent> findByProcessedFalse();
+
+    long countByProcessedFalse();
 }
