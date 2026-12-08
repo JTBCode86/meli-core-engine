@@ -17,10 +17,12 @@ Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka
 - [Arquitetura](#arquitetura)
 - [Execução](#execução)
 - [API de checkout](#api-de-checkout)
+- [Eventos e operação da DLQ](#eventos-e-operação-da-dlq)
 - [Observabilidade](#observabilidade)
 - [Testes e cobertura](#testes-e-cobertura)
 - [CI e releases](#ci-e-releases)
 - [Limitações e segurança](#limitações-e-segurança)
+- [Caminho para produção](#caminho-para-produção)
 - [Solução de problemas](#solução-de-problemas)
 - [Uso de IA e autoria](#uso-de-ia-e-autoria)
 
@@ -41,7 +43,7 @@ Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka
 
 ## 🎥 Demonstração em Ação
 
-Os GIFs de checkout e observabilidade são sequências de capturas de uma versão anterior da interface, sem a autenticação e o histórico atuais; não são gravações contínuas. A animação do fluxo é um esquema da arquitetura atual.
+Os GIFs de checkout e observabilidade são sequências de capturas de uma versão anterior da interface, sem a autenticação e o histórico atuais; não são gravações contínuas. A animação do fluxo também representa uma versão anterior: ela não mostra o consumidor, a projeção de pagamentos ou o replay manual da DLQ. O diagrama abaixo descreve a arquitetura atual.
 
 ### Checkout e acompanhamento
 
@@ -71,10 +73,15 @@ flowchart LR
     R -->|inicia e consulta| T[Temporal Server]
     R -->|atualiza status| ORD
     T <--> W[Worker e atividades SAGA]
-    W -->|pagamento aprovado| DB[(PostgreSQL: outbox_events)]
+    W -->|pagamento / estorno e evento na mesma transação| DB[(PostgreSQL: pedidos e outbox)]
     DB -->|polling a cada 5 s| P[Outbox Poller]
     P -->|publicação| K[Kafka: orders.events]
     P -->|falha de publicação| DLQ[Kafka: orders.dlq]
+    K --> L[Consumidor de pagamentos]
+    L -->|deduplicação e projeção transacionais| PROJ[(PostgreSQL: projeção de pagamentos)]
+    L -->|falha após retries| DLQ
+    ADM[Operador autenticado] -->|replay manual por partição e offset| DLQ
+    DLQ -->|republicação solicitada| K
     API -->|resumo de saúde e métricas| D[Dashboard]
     M[Prometheus] -->|coleta métricas| API
     G[Grafana] -->|consulta métricas| M
@@ -83,8 +90,9 @@ flowchart LR
 1. A API autentica a conta local e registra o pedido e a chave de idempotência no PostgreSQL. Ela retorna `202 Accepted` e o endereço de consulta.
 2. O reconciliador procura pedidos pendentes, inicia `OrderWorkflow` na fila `CHECKOUT_TASK_QUEUE` e grava o resultado no banco. Após uma interrupção, ele consulta o Temporal antes de tentar iniciar o mesmo identificador novamente.
 3. O worker executa as atividades simuladas de reserva de estoque, pagamento e geração de etiqueta. Em falhas previstas, o workflow aciona compensações simuladas.
-4. Pagamentos aprovados geram um evento `PAYMENT_APPROVED` na outbox. O poller publica no Kafka ou tenta a DLQ; se ambas as publicações falharem, o evento permanece pendente.
-5. A interface consulta o pedido e seu histórico no banco. O dashboard consulta o resumo de observabilidade; Prometheus e Grafana permitem acompanhar métricas históricas.
+4. A aprovação ou o estorno atualiza o estado de pagamento do pedido e grava o evento correspondente na mesma transação PostgreSQL. O poller publica no Kafka ou tenta a DLQ; se ambas as publicações falharem, o evento permanece pendente.
+5. O consumidor valida e deduplica os eventos, mantendo uma projeção persistente de pagamentos. Falhas após novas tentativas vão para a DLQ; o replay é manual.
+6. A interface consulta o pedido e seu histórico no banco. O dashboard consulta o resumo de observabilidade; Prometheus e Grafana permitem acompanhar métricas históricas. A projeção é interna e não é exibida nessa interface.
 
 **Tecnologias:** Java 21, Spring Boot, Temporal SDK, PostgreSQL, Flyway, Kafka, Resilience4j, Actuator, Micrometer, Prometheus, Grafana, JUnit, JaCoCo e k6.
 
@@ -185,6 +193,22 @@ Se o histórico de um workflow iniciado desaparecer enquanto o pedido ainda esti
 
 Checkouts criados antes desta versão não possuem registro associado a uma conta e não aparecem nesta consulta ou no histórico. No Temporal UI, localize o workflow pelo identificador para inspecionar seu histórico. Um workflow `COMPLETED` pode conter uma recusa de negócio; consulte também seu resultado.
 
+## Eventos e operação da DLQ
+
+O poller envia eventos com identificador, tipo e chave do pedido para `orders.events`. Uma falha de publicação leva à tentativa em `orders.dlq`; se esta também falhar, o registro continua pendente na outbox. O consumidor tenta novamente o processamento em caso de falha e, após três novas tentativas com intervalo de dois segundos, envia a mensagem à DLQ. Se a publicação na DLQ falhar, a falha é propagada.
+
+O processamento grava o identificador do evento e a projeção na mesma transação. Duplicatas com o mesmo conteúdo não alteram a projeção; reutilização de identificador com dados diferentes é rejeitada. Uma aprovação atrasada não reverte um estorno. Eventos antigos sem identificador no cabeçalho usam um identificador derivado do tipo e do pedido.
+
+Para reprocessar, primeiro identifique a partição e o offset no Kafka e investigue e corrija a causa. Depois use a sessão autenticada e o token CSRF obtidos no exemplo de checkout:
+
+```powershell
+$replay = @{ partition = 0; offset = 123 } | ConvertTo-Json
+Invoke-WebRequest -Method Post -Uri "http://localhost:8080/api/v1/admin/dlq/replay" `
+    -Headers $headers -WebSession $sessao -ContentType "application/json" -Body $replay
+```
+
+`202 Accepted` confirma a republicação, não o processamento da projeção. O replay preserva chave, conteúdo e cabeçalhos de identidade; não remove a mensagem da DLQ nem avança offsets da DLQ. Partição ou offset inexistentes retornam `404`; indisponibilidade ou confirmação incerta retornam `503`. Repetir uma operação com confirmação incerta pode publicar duplicatas. Uma mensagem inválida reenviada sem correção pode retornar à DLQ.
+
 ## Observabilidade
 
 | Recurso | Endereço |
@@ -225,10 +249,25 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 ## Limitações e segurança
 
 - Há uma única conta local de demonstração, com HTTP Basic e CSRF; não há cadastro, papéis separados, TLS ou provedor de identidade. Os endpoints de health e Prometheus permanecem sem autenticação. Temporal UI, Grafana e demais serviços do Compose não são protegidos por essa conta. Mantenha todo o ambiente em rede controlada; não o exponha em produção.
-- A alteração de um pedido real e seu evento não são gravados juntos; a implementação atual ilustra a outbox, mas não demonstra essa atomicidade.
-- Pode haver publicações duplicadas após falhas entre Kafka e banco; consumidores precisam ser idempotentes. Uma publicação bem-sucedida na DLQ é marcada como processada. Não há consumidor ou reprocessamento da DLQ neste projeto.
+- O estado de pagamento e a outbox são atômicos no PostgreSQL, mas Kafka e banco não compartilham transação: a entrega é **at-least-once**, não exactly-once. Falhas ou confirmações incertas podem gerar duplicatas, inclusive na DLQ. A projeção é eventualmente consistente e sua deduplicação não protege efeitos externos.
+- O bloqueio do pedido serializa tentativas locais de pagamento e mantém uma transação aberta durante a chamada ao gateway simulado. Em uma integração real isso pode reduzir throughput e não impede cobrança duplicada após falha entre a resposta do provedor e o commit.
+- Uma atividade de pagamento pode concluir no banco sem que o workflow receba a confirmação; se todas as tentativas se esgotarem, o workflow pode não executar o estorno. O reconciliador não resolve essa ambiguidade de pagamento.
+- O poller não coordena a seleção da outbox entre múltiplas instâncias; executá-las simultaneamente pode aumentar as publicações duplicadas.
+- A migração marca como aprovados pedidos antigos com evento de aprovação na outbox; ela não reconstrói estornos simulados anteriores nem a projeção histórica. Eventos já removidos do Kafka pela retenção não serão automaticamente reprojetados.
+- A publicação na DLQ marca o evento da outbox como processado; o diagnóstico e o replay são manuais. Não há gestão de permissões de operador, auditoria de replay ou política automatizada de retenção e tratamento da DLQ.
 - O SDK OpenTelemetry e o exportador OTLP estão configurados, mas o Compose não inclui coletor e o código não demonstra propagação de traces ponta a ponta.
 - A interface demonstra o fluxo: não há catálogo, cadastro individual de clientes ou integração real com serviços de pagamento, estoque e logística.
+
+## Caminho para produção
+
+Este projeto é didático e **não está pronto para produção**. Antes de uma implantação real, seria necessário, no mínimo:
+
+1. Definir identidade e autorização por função, separação de operadores, TLS, isolamento de rede e gestão segura de segredos para todos os serviços.
+2. Integrar provedores reais com chaves de idempotência, reconciliação de resultados incertos e compensações verificáveis; revisar o bloqueio e as transações em chamadas externas.
+3. Projetar retenção, auditoria, monitoramento e procedimentos controlados de DLQ e replay; definir reconstrução da projeção e tratamento de eventos históricos.
+4. Dimensionar retenção e recuperação do Temporal, incluindo o caso ambíguo de pedidos `PENDING`, e validar migrações e backfill em dados representativos.
+5. Adicionar tracing distribuído, alertas, objetivos de serviço, testes de carga e de falhas, backups e recuperação testados.
+6. Planejar implantação gradual, rollback, segurança da infraestrutura e revisão operacional independente.
 
 ## Solução de problemas
 

@@ -16,9 +16,24 @@ class CheckoutMigrationPostgresTest {
     void migrationCreatesOwnerScopedIdempotencyConstraint() throws Exception {
         String url = System.getenv("MELICORE_TEST_POSTGRES_URL");
         String password = System.getenv("MELICORE_TEST_POSTGRES_PASSWORD");
-        Flyway.configure().dataSource(url, "postgres", password).load().migrate();
+        Flyway.configure().dataSource(url, "postgres", password).target("3").load().migrate();
         try (var connection = DriverManager.getConnection(url, "postgres", password);
              var statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO checkout_orders "
+                    + "(id, owner, idempotency_key, product_id, quantity, amount, status, created_at) VALUES "
+                    + "('00000000-0000-0000-0000-000000000001', 'legacy', 'approved', 'product', 1, 10.00, 'PENDING', CURRENT_TIMESTAMP), "
+                    + "('00000000-0000-0000-0000-000000000002', 'legacy', 'pending', 'product', 1, 10.00, 'PENDING', CURRENT_TIMESTAMP)");
+            statement.executeUpdate("INSERT INTO outbox_events "
+                    + "(id, aggregate_type, aggregate_id, event_type, payload, created_at) VALUES "
+                    + "(gen_random_uuid(), 'ORDER', '00000000-0000-0000-0000-000000000001', "
+                    + "'PAYMENT_APPROVED', '{}', CURRENT_TIMESTAMP)");
+            Flyway.configure().dataSource(url, "postgres", password).load().migrate();
+            try (var rows = statement.executeQuery("SELECT payment_status FROM checkout_orders WHERE owner = 'legacy' ORDER BY id")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo("APPROVED");
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo("PENDING");
+            }
             String insert = "INSERT INTO checkout_orders "
                     + "(id, owner, idempotency_key, product_id, quantity, amount, status, created_at) VALUES "
                     + "(gen_random_uuid(), 'alice', 'key', 'product', 1, 10.00, 'PENDING', CURRENT_TIMESTAMP)";
