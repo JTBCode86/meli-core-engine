@@ -27,6 +27,8 @@ public class CheckoutOrder {
     private BigDecimal amount;
     @Column(nullable = false, length = 32)
     private String status;
+    @Column(name = "payment_status", nullable = false, length = 16)
+    private String paymentStatus = "PENDING";
     @Column(columnDefinition = "text")
     private String result;
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -51,8 +53,10 @@ public class CheckoutOrder {
     public int getQuantity() { return quantity; }
     public BigDecimal getAmount() { return amount; }
     public String getStatus() { return status; }
+    public String getPaymentStatus() { return paymentStatus; }
     public String getResult() { return result; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setStatus(String status) { this.status = status; }
+    public void setPaymentStatus(String paymentStatus) { this.paymentStatus = paymentStatus; }
     public void setResult(String result) { this.result = result; }
 }
