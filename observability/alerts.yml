@@ -17,8 +17,20 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Outbox com eventos pendentes por mais de dois minutos"
+          summary: "Backlog da outbox acima de zero por dois minutos"
           description: "Verifique o poller, o banco e o Kafka."
+
+      - alert: OutboxBacklogUnavailable
+        expr: |
+          (up{job="checkout-engine"} == 1)
+          unless on (job, instance)
+          (melicore_outbox_pending{job="checkout-engine"} == melicore_outbox_pending{job="checkout-engine"})
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Metrica de backlog da outbox indisponivel"
+          description: "Verifique o banco e a coleta de metricas da aplicacao."
 
       - alert: OutboxPublishFailed
         expr: sum by (job, instance) (increase(melicore_outbox_events_total{job="checkout-engine",result="failed"}[5m])) > 0

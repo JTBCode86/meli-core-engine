@@ -87,7 +87,7 @@ class CheckoutTracingTest {
             var eventCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
             verify(outbox).save(eventCaptor.capture());
             OutboxEvent event = eventCaptor.getValue();
-            when(outbox.findByProcessedFalse()).thenReturn(List.of(event));
+            when(outbox.findPendingBatchForUpdate()).thenReturn(List.of(event));
             new OutboxPoller(outbox, kafka, metrics, tracer).pollOutboxEvents();
             var recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
             verify(kafka).send(recordCaptor.capture());

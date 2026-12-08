@@ -38,7 +38,7 @@
     {
       "id": 7, "type": "stat", "title": "Alertas operacionais ativos",
       "gridPos": { "x": 0, "y": 22, "w": 6, "h": 6 },
-      "targets": [{ "refId": "A", "expr": "sum(ALERTS{alertstate=\"firing\",alertname=~\"CheckoutTargetDown|OutboxPending|OutboxPublishFailed|DeadLetterPublished\"}) or vector(0)" }]
+      "targets": [{ "refId": "A", "expr": "sum(ALERTS{alertstate=\"firing\",alertname=~\"CheckoutTargetDown|OutboxPending|OutboxBacklogUnavailable|OutboxPublishFailed|DeadLetterPublished\"}) or vector(0)" }]
     },
     {
       "id": 8, "type": "timeseries", "title": "Eventos publicados na DLQ / s",

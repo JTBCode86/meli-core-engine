@@ -32,6 +32,8 @@ public class OutboxEvent {
     // Campo de controlo para o Outbox Poller
     @Column(name = "processed", nullable = false)
     private boolean processed = false;
+    @Column(name = "last_attempted_at")
+    private LocalDateTime lastAttemptedAt;
     @Column(length = 55)
     private String traceparent;
     @Column(length = 512)

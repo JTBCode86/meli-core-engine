@@ -28,6 +28,11 @@ class CheckoutMigrationPostgresTest {
                     + "(gen_random_uuid(), 'ORDER', '00000000-0000-0000-0000-000000000001', "
                     + "'PAYMENT_APPROVED', '{}', CURRENT_TIMESTAMP)");
             Flyway.configure().dataSource(url, "postgres", password).load().migrate();
+            try (var rows = statement.executeQuery("SELECT indexdef FROM pg_indexes "
+                    + "WHERE schemaname = 'public' AND indexname = 'outbox_pending_created_idx'")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).contains("last_attempted_at", "created_at", "id", "WHERE (processed = false)");
+            }
             try (var rows = statement.executeQuery("SELECT payment_status FROM checkout_orders WHERE owner = 'legacy' ORDER BY id")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getString(1)).isEqualTo("APPROVED");

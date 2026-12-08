@@ -39,7 +39,7 @@ class OutboxPollerUnitTest {
 
     @Test
     void doesNothingWhenNoPendingEvents() {
-        when(repository.findByProcessedFalse()).thenReturn(List.of());
+        when(repository.findPendingBatchForUpdate()).thenReturn(List.of());
 
         poller.pollOutboxEvents();
 
@@ -49,7 +49,7 @@ class OutboxPollerUnitTest {
     @Test
     void publishesAndMarksProcessed() {
         OutboxEvent event = event();
-        when(repository.findByProcessedFalse()).thenReturn(List.of(event));
+        when(repository.findPendingBatchForUpdate()).thenReturn(List.of(event));
         when(kafka.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
@@ -67,7 +67,7 @@ class OutboxPollerUnitTest {
     @Test
     void fallsBackToDlqWhenMainTopicFails() {
         OutboxEvent event = event();
-        when(repository.findByProcessedFalse()).thenReturn(List.of(event));
+        when(repository.findPendingBatchForUpdate()).thenReturn(List.of(event));
         when(kafka.send(any(ProducerRecord.class))).thenReturn(failed(), CompletableFuture.completedFuture(null));
 
         poller.pollOutboxEvents();
@@ -79,7 +79,7 @@ class OutboxPollerUnitTest {
     @Test
     void fallsBackToDlqWhenSendThrowsSynchronously() {
         OutboxEvent event = event();
-        when(repository.findByProcessedFalse()).thenReturn(List.of(event));
+        when(repository.findPendingBatchForUpdate()).thenReturn(List.of(event));
         when(kafka.send(any(ProducerRecord.class)))
                 .thenThrow(new org.springframework.kafka.KafkaException("send failed"))
                 .thenReturn(CompletableFuture.completedFuture(null));
@@ -93,13 +93,14 @@ class OutboxPollerUnitTest {
     @Test
     void keepsEventPendingWhenDlqAlsoFails() {
         OutboxEvent event = event();
-        when(repository.findByProcessedFalse()).thenReturn(List.of(event));
+        when(repository.findPendingBatchForUpdate()).thenReturn(List.of(event));
         when(kafka.send(any(ProducerRecord.class))).thenReturn(failed());
 
         poller.pollOutboxEvents();
 
         assertThat(event.isProcessed()).isFalse();
         verify(repository, never()).save(any());
+        verify(repository).markFailedAttempt(event.getId());
         verify(metrics).outboxFailed();
     }
 }

@@ -46,7 +46,7 @@ public class OutboxPoller {
     @Scheduled(fixedDelay = 5000)
     @Transactional
     public void pollOutboxEvents() {
-        List<OutboxEvent> pendingEvents = outboxRepository.findByProcessedFalse();
+        List<OutboxEvent> pendingEvents = outboxRepository.findPendingBatchForUpdate();
 
         if (pendingEvents.isEmpty()) {
             return;
@@ -66,6 +66,7 @@ public class OutboxPoller {
                 metrics.outboxDeadLettered();
                 log.warn("[OUTBOX POLLER] Evento {} gravado na DLQ.", event.getId());
             } else {
+                outboxRepository.markFailedAttempt(event.getId());
                 metrics.outboxFailed();
                 log.error("[OUTBOX POLLER] Evento {} permanece pendente após falhas no Kafka e na DLQ.", event.getId());
             }

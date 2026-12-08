@@ -2,6 +2,7 @@ package com.melicore.engine;
 
 import com.melicore.engine.config.KafkaTopicConfig;
 import com.melicore.engine.domain.CheckoutOrder;
+import com.melicore.engine.domain.OutboxEvent;
 import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.repository.OutboxRepository;
@@ -42,6 +43,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.KafkaContainer;
@@ -53,16 +55,32 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import java.math.BigDecimal;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "MELICORE_REAL_RECOVERY_TESTS", matches = "true")
 @Testcontainers
@@ -84,10 +102,7 @@ class RealServiceRecoveryIntegrationTest {
     private static final Network NETWORK = Network.newNetwork();
 
     @Container
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:15-alpine")
-            .withDatabaseName("melicore").withUsername("postgres").withPassword("recovery-test")
-            .withUrlParam("socketTimeout", "2").withUrlParam("connectTimeout", "2")
-            .withNetwork(NETWORK).withNetworkAliases("postgres");
+    static final PostgreSQLContainer<?> POSTGRES = postgres();
 
     @Container
     static final KafkaContainer KAFKA = new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));
@@ -103,6 +118,21 @@ class RealServiceRecoveryIntegrationTest {
             .withExposedPorts(7233)
             .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(3)))
             .dependsOn(POSTGRES);
+
+    private static PostgreSQLContainer<?> postgres() {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = socket.getLocalPort();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Nao foi possivel escolher uma porta para o PostgreSQL de teste", e);
+        }
+        PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15-alpine")
+                .withDatabaseName("melicore").withUsername("postgres").withPassword("recovery-test")
+                .withUrlParam("socketTimeout", "2").withUrlParam("connectTimeout", "2")
+                .withNetwork(NETWORK).withNetworkAliases("postgres");
+        postgres.setPortBindings(List.of("127.0.0.1:" + port + ":5432"));
+        return postgres;
+    }
 
     @DynamicPropertySource
     static void serviceProperties(DynamicPropertyRegistry registry) {
@@ -287,6 +317,155 @@ class RealServiceRecoveryIntegrationTest {
             assertThat(consumer.endOffsets(dlq)).isEqualTo(oldDlqEnd);
             assertThat(processed.count()).isEqualTo(count);
             assertThat(projections.findById(orderId).orElseThrow().getStatus()).isEqualTo("APPROVED");
+        }
+    }
+
+    @Test
+    @Order(4)
+    @SuppressWarnings("unchecked")
+    void concurrentPollersClaimDifferentBoundedBatches() throws Exception {
+        List<OutboxEvent> events = new ArrayList<>();
+        for (int i = 0; i < 26; i++) {
+            String orderId = UUID.randomUUID().toString();
+            events.add(new OutboxEvent("ORDER", orderId, "PAYMENT_APPROVED",
+                    "{\"orderId\":\"" + orderId + "\",\"status\":\"APPROVED\",\"amount\":10.00}"));
+        }
+        outbox.saveAllAndFlush(events);
+        Set<UUID> eventIds = new HashSet<>();
+        events.forEach(event -> eventIds.add(event.getId()));
+
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        AtomicBoolean firstSend = new AtomicBoolean(true);
+        KafkaTemplate<String, String> slowKafka = mock(KafkaTemplate.class);
+        when(slowKafka.send(any(ProducerRecord.class))).thenAnswer(invocation -> {
+            if (firstSend.compareAndSet(true, false)) {
+                entered.countDown();
+                if (!release.await(20, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Publicacao de teste nao foi liberada");
+                }
+            }
+            ProducerRecord<String, String> record = invocation.getArgument(0);
+            return kafka.send(record);
+        });
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> transactions.executeWithoutResult(status ->
+                    new OutboxPoller(outbox, slowKafka, metrics, tracer).pollOutboxEvents()));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var second = executor.submit(this::poll);
+            second.get(10, TimeUnit.SECONDS);
+            assertThat(outbox.findAllById(eventIds).stream().filter(OutboxEvent::isProcessed)).hasSize(1);
+            release.countDown();
+            first.get(30, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(outbox.findAllById(eventIds)).allMatch(OutboxEvent::isProcessed);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(processed.findAllById(eventIds)).hasSize(26));
+    }
+
+    @Test
+    @Order(5)
+    @SuppressWarnings("unchecked")
+    void failedEventsDoNotStarveNeverAttemptedEvents() {
+        List<OutboxEvent> events = new ArrayList<>();
+        LocalDateTime created = LocalDateTime.now().minusMinutes(1);
+        for (int i = 0; i < 26; i++) {
+            OutboxEvent event = new OutboxEvent("ORDER", UUID.randomUUID().toString(), "PAYMENT_APPROVED", "{}");
+            event.setCreatedAt(created.plusSeconds(i));
+            events.add(event);
+        }
+        outbox.saveAllAndFlush(events);
+        List<UUID> ids = events.stream().map(OutboxEvent::getId).toList();
+        KafkaTemplate<String, String> failing = mock(KafkaTemplate.class);
+        when(failing.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("simulated failure")));
+        KafkaTemplate<String, String> succeeding = mock(KafkaTemplate.class);
+        when(succeeding.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
+        try {
+            transactions.executeWithoutResult(status ->
+                    new OutboxPoller(outbox, failing, metrics, tracer).pollOutboxEvents());
+            assertThat(outbox.findAllById(ids)).noneMatch(OutboxEvent::isProcessed);
+            List<OutboxEvent> nextBatch = transactions.execute(status -> outbox.findPendingBatchForUpdate());
+            assertThat(nextBatch).isNotNull().hasSize(25);
+            assertThat(nextBatch.get(0).getId()).isEqualTo(events.get(25).getId());
+            transactions.executeWithoutResult(status ->
+                    new OutboxPoller(outbox, succeeding, metrics, tracer).pollOutboxEvents());
+            assertThat(outbox.findById(events.get(25).getId()).orElseThrow().isProcessed()).isTrue();
+            assertThat(outbox.findAllById(ids).stream().filter(OutboxEvent::isProcessed)).hasSize(25);
+        } finally {
+            outbox.deleteAllByIdInBatch(ids);
+        }
+    }
+
+    @Test
+    @Order(6)
+    void databaseCrashAfterKafkaAcknowledgementLeavesEventForIdempotentRetry() throws Exception {
+        CheckoutOrder order = createOrder();
+        assertThat(activities.processPayment(order.getId().toString(), 10.0)).isTrue();
+        UUID eventId = outbox.findByProcessedFalse().stream()
+                .filter(event -> event.getAggregateId().equals(order.getId().toString()))
+                .findFirst().orElseThrow().getId();
+        long processedBefore = processed.count();
+        List<TopicPartition> partitions = List.of(
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 0),
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 1),
+                new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 2));
+        listeners.getListenerContainers().forEach(container -> container.pause());
+        try (Consumer<String, String> consumer = consumers.createConsumer()) {
+            await().atMost(Duration.ofSeconds(20)).until(() ->
+                    listeners.getListenerContainers().stream().allMatch(container -> container.isContainerPaused()));
+            consumer.assign(partitions);
+            consumer.seekToEnd(partitions);
+            partitions.forEach(consumer::position);
+            List<TopicPartition> dlq = List.of(
+                    new TopicPartition(KafkaTopicConfig.ORDERS_DLQ_TOPIC, 0),
+                    new TopicPartition(KafkaTopicConfig.ORDERS_DLQ_TOPIC, 1),
+                    new TopicPartition(KafkaTopicConfig.ORDERS_DLQ_TOPIC, 2));
+            var dlqEnd = consumer.endOffsets(dlq);
+            AtomicBoolean killed = new AtomicBoolean();
+            try {
+                assertThatThrownBy(() -> transactions.executeWithoutResult(status -> {
+                    poller().pollOutboxEvents();
+                    POSTGRES.getDockerClient().killContainerCmd(POSTGRES.getContainerId()).withSignal("KILL").exec();
+                    killed.set(true);
+                })).isInstanceOf(RuntimeException.class);
+                assertThat(killed).isTrue();
+            } finally {
+                if (killed.get()) POSTGRES.getDockerClient().startContainerCmd(POSTGRES.getContainerId()).exec();
+            }
+            await().ignoreException(CannotCreateTransactionException.class).atMost(Duration.ofSeconds(45)).untilAsserted(() ->
+                    assertThat(outbox.findById(eventId).orElseThrow().isProcessed()).isFalse());
+            poll();
+            assertThat(outbox.findById(eventId).orElseThrow().isProcessed()).isTrue();
+            List<ConsumerRecord<String, String>> copies = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                consumer.poll(Duration.ofSeconds(1)).forEach(item -> {
+                    if (order.getId().toString().equals(item.key())) copies.add(item);
+                });
+                assertThat(copies).hasSize(2);
+            });
+            assertThat(copies).allSatisfy(copy ->
+                    assertThat(new String(copy.headers().lastHeader(PaymentProjectionService.EVENT_ID_HEADER).value(),
+                            StandardCharsets.UTF_8)).isEqualTo(eventId.toString()));
+            listeners.getListenerContainers().forEach(container -> container.resume());
+            await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+                assertThat(processed.findById(eventId)).isPresent();
+                assertThat(projections.findById(order.getId())).isPresent();
+                for (ConsumerRecord<String, String> copy : copies) {
+                    var committed = consumer.committed(new TopicPartition(copy.topic(), copy.partition()));
+                    assertThat(committed).isNotNull();
+                    assertThat(committed.offset()).isGreaterThan(copy.offset());
+                }
+            });
+            assertThat(processed.findAllById(List.of(eventId))).hasSize(1);
+            assertThat(processed.count()).isEqualTo(processedBefore + 1);
+            assertThat(consumer.endOffsets(dlq)).isEqualTo(dlqEnd);
+        } finally {
+            listeners.getListenerContainers().forEach(container -> container.resume());
         }
     }
 }
