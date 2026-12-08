@@ -54,7 +54,7 @@ Capturas ilustrativas do checkout, acompanhamento e página Sobre:
 
 ### Saúde e métricas
 
-Capturas ilustrativas do dashboard antes e depois de um checkout:
+Capturas ilustrativas dos indicadores e gráficos do dashboard:
 
 ![Dashboard de saúde e métricas de checkout](docs/demo-saude-servicos.gif)
 
@@ -147,6 +147,8 @@ O comando preserva os volumes existentes. A senha é obrigatória e não deve se
 | Jaeger (traces locais) | http://localhost:16686 |
 
 O Grafana é provisionado com o dashboard **MeliCore Checkout Engine**. PostgreSQL, Kafka, Zookeeper e Temporal também são iniciados pelo Compose.
+
+O dashboard da aplicação mostra gráficos da última hora: taxas de checkouts e pagamentos por minuto (calculadas em janela de cinco minutos) e eventos pendentes na outbox. Os dados vêm do Prometheus e são atualizados a cada minuto; séries ainda não coletadas aparecem como sem dados. A pendência usa o maior valor entre instâncias, supondo que compartilham o mesmo banco. Se o Prometheus estiver indisponível, os indicadores atuais continuam funcionando e o histórico informa a falha. Fora do Compose, configure `MELICORE_OBSERVABILITY_PROMETHEUS_URL` quando o Prometheus não estiver em `http://localhost:9090`.
 
 ## API de checkout
 

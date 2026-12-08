@@ -1,6 +1,7 @@
 package com.melicore.engine.observability;
 
 import com.melicore.engine.repository.OutboxRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheus.PrometheusConfig;
 import io.micrometer.prometheus.PrometheusMeterRegistry;
@@ -20,16 +21,25 @@ import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.boot.actuate.health.Status;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import org.mockito.ArgumentCaptor;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -183,6 +193,51 @@ class ObservabilityTest {
         mvc.perform(get("/api/v1/observability/summary"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void historyQueriesFixedOneHourRangeAndReturnsPrometheusSeries() throws Exception {
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplate client = mock(RestTemplate.class);
+        when(builder.setConnectTimeout(any(Duration.class))).thenReturn(builder);
+        when(builder.setReadTimeout(any(Duration.class))).thenReturn(builder);
+        when(builder.build()).thenReturn(client);
+        var response = new ObjectMapper().readTree("""
+                {"status":"success","data":{"resultType":"matrix","result":[
+                  {"metric":{"series":"pending"},"values":[[123,"2"]]}]}}
+                """);
+        when(client.getForObject(any(URI.class), org.mockito.ArgumentMatchers.eq(com.fasterxml.jackson.databind.JsonNode.class)))
+                .thenReturn(response);
+        var controller = new ObservabilityHistoryController(builder, "http://prometheus:9090");
+
+        var result = controller.history();
+        assertThat(result.get("series")).isEqualTo(response.path("data").path("result"));
+        ArgumentCaptor<URI> uri = ArgumentCaptor.forClass(URI.class);
+        verify(client).getForObject(uri.capture(), org.mockito.ArgumentMatchers.eq(com.fasterxml.jackson.databind.JsonNode.class));
+        var params = org.springframework.web.util.UriComponentsBuilder.fromUri(uri.getValue()).build().getQueryParams();
+        assertThat(uri.getValue().getPath()).isEqualTo("/api/v1/query_range");
+        assertThat(Long.parseLong(params.getFirst("end")) - Long.parseLong(params.getFirst("start"))).isEqualTo(3600);
+        assertThat(result.get("end")).isEqualTo(Long.parseLong(params.getFirst("end")));
+        assertThat(params.getFirst("step")).isEqualTo("60");
+        assertThat(uri.getValue().toString()).contains("melicore_outbox_pending", "melicore_payments_total", "melicore_checkout_requests_total");
+    }
+
+    @Test
+    void historyReturnsUnavailableForPrometheusErrorsAndInvalidResults() throws Exception {
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplate client = mock(RestTemplate.class);
+        when(builder.setConnectTimeout(any(Duration.class))).thenReturn(builder);
+        when(builder.setReadTimeout(any(Duration.class))).thenReturn(builder);
+        when(builder.build()).thenReturn(client);
+        when(client.getForObject(any(URI.class), org.mockito.ArgumentMatchers.eq(com.fasterxml.jackson.databind.JsonNode.class)))
+                .thenThrow(new ResourceAccessException("offline"))
+                .thenReturn(new ObjectMapper().readTree("{\"status\":\"error\"}"));
+        var controller = new ObservabilityHistoryController(builder, "http://prometheus:9090");
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(controller::history).isInstanceOf(ResponseStatusException.class)
+                    .satisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode().value()).isEqualTo(503));
+        }
     }
 
     @SuppressWarnings("unchecked")
