@@ -38,14 +38,14 @@ Abaixo estão demonstrações montadas a partir de uma solicitação real ao amb
 Uma solicitação à API retorna `202 Accepted` e um identificador de workflow. A captura do Temporal mostra o estado dessa execução.
 
 <p align="center">
-  <img src="./docs/demo-melicore.gif" alt="MeliCore Checkout Engine Demo - Ordem Única" width="100%">
+  <img src="./docs/demo-checkout-atualizado.gif" alt="MeliCore Checkout Engine Demo - Ordem Única" width="100%">
 </p>
 
 ### 2. Observabilidade
 Capturas do dashboard de saúde antes e depois de um checkout. Os contadores também podem refletir outras execuções anteriores no ambiente; o Grafana apresenta as métricas históricas.
 
 <p align="center">
-  <img src="./docs/demo-melicore-part2.gif" alt="Demonstração do dashboard de saúde e métricas" width="100%">
+  <img src="./docs/demo-observabilidade.gif" alt="Demonstração do dashboard de saúde e métricas" width="100%">
 </p>
 
 ### 3. Fluxo da informação
@@ -114,8 +114,8 @@ meli-core-engine/
 │       ├── ci.yml
 │       └── release.yml
 ├── docs/
-│   ├── demo-melicore.gif
-│   ├── demo-melicore-part2.gif
+│   ├── demo-checkout-atualizado.gif
+│   ├── demo-observabilidade.gif
 │   └── fluxo-arquitetura.gif
 ├── observability/
 │   ├── grafana/
