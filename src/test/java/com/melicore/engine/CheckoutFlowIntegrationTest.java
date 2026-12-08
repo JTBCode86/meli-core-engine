@@ -66,10 +66,11 @@ class CheckoutFlowIntegrationTest {
     @Test
     void aboutPageAndNavigationRequireAuthentication() throws Exception {
         var auth = httpBasic("test-user", "test-only-password");
-        for (String resource : new String[]{"/sobre.html", "/navigation.css"}) {
+        for (String resource : new String[]{"/sobre.html", "/navigation.css", "/dashboard-charts.js"}) {
             mvc.perform(get(resource)).andExpect(status().isUnauthorized());
             mvc.perform(get(resource).with(auth)).andExpect(status().isOk());
         }
+        mvc.perform(get("/api/v1/observability/history")).andExpect(status().isUnauthorized());
         mvc.perform(get("/sobre.html").with(auth))
                 .andExpect(content().string(containsString("Desenvolva+ Semi Senior")));
     }
