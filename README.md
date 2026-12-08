@@ -243,6 +243,21 @@ Invoke-WebRequest -Method Post -Uri "http://localhost:8080/api/v1/admin/dlq/repl
 
 O dashboard atualiza a cada cinco segundos. As métricas incluem checkouts aceitos, pagamentos por resultado, eventos da outbox e backlog pendente. O health da outbox sinaliza `DOWN` acima de `melicore.outbox.max-pending` (padrão: 1000).
 
+### Alertas operacionais
+
+O Prometheus avalia as regras de `observability/alerts.yml` a cada 30 segundos. Elas aparecem em http://localhost:9090/alerts; o Grafana apresenta a contagem de alertas ativos e as publicações na DLQ por origem.
+
+| Alerta | Condição didática | Ação inicial |
+|---|---|---|
+| `CheckoutTargetDown` | Coleta do checkout falha por 1 minuto. | Verificar aplicação, rede e endpoint de métricas. |
+| `OutboxPending` | A quantidade pendente permanece acima de zero por 2 minutos. | Verificar poller, banco e Kafka. |
+| `OutboxPublishFailed` | A outbox falha ao publicar tanto no tópico principal quanto na DLQ nos últimos 5 minutos. | Verificar Kafka e logs do poller; o evento continua pendente. |
+| `DeadLetterPublished` | A outbox ou o consumidor publica na DLQ nos últimos 5 minutos. | Investigar o evento antes de fazer replay manual. |
+
+Os limiares são exemplos, não objetivos de serviço. Um backlog continuamente positivo pode representar eventos diferentes e não mede a idade do mais antigo. O alerta de DLQ mede **publicações recentes**, não o número de mensagens ainda não resolvidas; o replay não remove mensagens da DLQ. As contagens são locais à aplicação e podem incluir duplicatas ou perder incrementos entre coletas e reinicializações. Se o banco estiver indisponível, a medição do backlog pode ficar indisponível mesmo com a coleta HTTP funcionando.
+
+Não há Alertmanager ou envio de notificações: os alertas ficam visíveis no Prometheus e no Grafana. A própria indisponibilidade do Prometheus não é detectada por essas regras. Antes de produção, defina limiares, roteamento, responsáveis, monitoramento externo e procedimentos de resposta.
+
 ### Tracing distribuído
 
 No Compose, o checkout envia spans via OTLP ao Jaeger local. Acesse `http://localhost:16686`, selecione o serviço `melicore-checkout-engine` e busque os traces após criar um checkout. O fluxo instrumentado inclui `checkout.request`, `checkout.workflow.start`, `checkout.payment` ou `checkout.refund`, `outbox.publish` e `payment.project`. Os dois últimos usam os cabeçalhos W3C `traceparent` e `tracestate` no Kafka; o replay da DLQ preserva esses cabeçalhos.
@@ -258,6 +273,13 @@ mvn verify
 ```
 
 O comando executa os testes e o JaCoCo; o build falha se a cobertura de linhas medida for inferior a **95%**. A classe de entrada `CheckoutEngineApplication` é excluída da medição. O relatório está em `target/site/jacoco/index.html`. Os testes usam H2, Kafka embarcado e ambiente de teste do Temporal quando aplicável. O selo de cobertura representa o limite configurado, não uma medição dinâmica.
+
+As regras de alerta são verificadas no CI com `promtool`, incluindo disparo, recuperação e reinício de contador. Para executá-las localmente com Docker:
+
+```powershell
+docker run --rm -v "${PWD}\observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
+docker run --rm -v "${PWD}\observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v2.53.0 test rules /etc/prometheus/alerts.test.yml
+```
 
 Os testes de recuperação exercitam:
 
@@ -294,7 +316,7 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 
 ## CI e releases
 
-- `.github/workflows/ci.yml`: testes, gate de cobertura, recuperação com contêineres isolados, relatórios e build da imagem Docker em pushes e PRs para `main`.
+- `.github/workflows/ci.yml`: testes, gate de cobertura, regras de alerta, recuperação com contêineres isolados, relatórios e build da imagem Docker em pushes e PRs para `main`.
 - `.github/workflows/release.yml`: uma tag `vX.Y.Z` dispara verificação, publicação da imagem no GHCR e criação de uma GitHub Release com o JAR. A release não constitui, por si só, um deploy.
 
 ## Limitações e segurança

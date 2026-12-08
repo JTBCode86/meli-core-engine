@@ -1,0 +1,95 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: pending outbox and target availability
+    interval: 30s
+    input_series:
+      - series: 'melicore_outbox_pending{job="checkout-engine",instance="app"}'
+        values: '0 1+0x5 0+0x3'
+      - series: 'up{job="checkout-engine",instance="app"}'
+        values: '1 0+0x3 1+0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OutboxPending
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: CheckoutTargetDown
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: critical}
+            exp_annotations:
+              summary: "Prometheus nao consegue coletar metricas do checkout"
+              description: "Verifique a aplicacao, a rede e o endpoint de metricas."
+      - eval_time: 2m30s
+        alertname: OutboxPending
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Outbox com eventos pendentes por mais de dois minutos"
+              description: "Verifique o poller, o banco e o Kafka."
+      - eval_time: 3m30s
+        alertname: OutboxPending
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: CheckoutTargetDown
+        exp_alerts: []
+
+  - name: outbox failures and dlq events
+    interval: 30s
+    input_series:
+      - series: 'melicore_outbox_events_total{job="checkout-engine",instance="app",result="failed"}'
+        values: '0+0x2 1+0x18'
+      - series: 'melicore_outbox_events_total{job="checkout-engine",instance="app",result="dlq"}'
+        values: '0+0x2 1+0x18'
+      - series: 'melicore_kafka_dlq_published_total{job="checkout-engine",instance="app"}'
+        values: '0+0x21'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OutboxPublishFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OutboxPublishFailed
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Falha de publicacao na outbox e na DLQ"
+              description: "Verifique a conectividade com o Kafka e os logs do poller."
+      - eval_time: 2m
+        alertname: DeadLetterPublished
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Evento publicado na DLQ"
+              description: "Investigue a mensagem antes de solicitar replay manual."
+      - eval_time: 8m
+        alertname: OutboxPublishFailed
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: DeadLetterPublished
+        exp_alerts: []
+
+  - name: consumer dlq events and counter reset
+    interval: 30s
+    input_series:
+      - series: 'melicore_kafka_dlq_published_total{job="checkout-engine",instance="app"}'
+        values: '0 1 2 0 1+0x15'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DeadLetterPublished
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Evento publicado na DLQ"
+              description: "Investigue a mensagem antes de solicitar replay manual."
+      - eval_time: 3m
+        alertname: DeadLetterPublished
+        exp_alerts:
+          - exp_labels: {job: checkout-engine, instance: app, severity: warning}
+            exp_annotations:
+              summary: "Evento publicado na DLQ"
+              description: "Investigue a mensagem antes de solicitar replay manual."
+      - eval_time: 8m
+        alertname: DeadLetterPublished
+        exp_alerts: []

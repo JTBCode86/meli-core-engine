@@ -3,6 +3,8 @@ package com.melicore.engine;
 import com.melicore.engine.config.KafkaTopicConfig;
 import com.melicore.engine.domain.CheckoutOrder;
 import com.melicore.engine.domain.PaymentProjection;
+import com.melicore.engine.observability.CheckoutMetrics;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.repository.PaymentProjectionRepository;
 import com.melicore.engine.repository.ProcessedPaymentEventRepository;
@@ -51,6 +53,7 @@ class PaymentMessagingIntegrationTest {
     @Autowired DeadLetterReplayService replay;
     @Autowired ConsumerFactory<String, String> consumerFactory;
     @Autowired KafkaTemplate<String, String> kafka;
+    @Autowired MeterRegistry metrics;
 
     @Test
     void publishesProjectsAndManuallyReplaysWithoutDuplicateEffects() throws Exception {
@@ -105,6 +108,7 @@ class PaymentMessagingIntegrationTest {
     @Test
     void malformedRecordIsSentToDlq() throws Exception {
         String key = "malformed-" + UUID.randomUUID();
+        double before = metrics.get(CheckoutMetrics.CONSUMER_DLQ_PUBLISHED).counter().count();
         kafka.send(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, key, "invalid-json").get(10, TimeUnit.SECONDS);
         TopicPartition partition = new TopicPartition(KafkaTopicConfig.ORDERS_DLQ_TOPIC, 0);
         try (Consumer<String, String> consumer = consumerFactory.createConsumer()) {
@@ -114,6 +118,8 @@ class PaymentMessagingIntegrationTest {
                 var records = consumer.poll(Duration.ofSeconds(1)).records(partition);
                 assertThat(records).anyMatch(record -> key.equals(record.key()) && "invalid-json".equals(record.value()));
             });
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(metrics.get(CheckoutMetrics.CONSUMER_DLQ_PUBLISHED).counter().count()).isEqualTo(before + 1));
         }
     }
 }

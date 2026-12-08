@@ -1,0 +1,40 @@
+groups:
+  - name: melicore-operational
+    interval: 30s
+    rules:
+      - alert: CheckoutTargetDown
+        expr: up{job="checkout-engine"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus nao consegue coletar metricas do checkout"
+          description: "Verifique a aplicacao, a rede e o endpoint de metricas."
+
+      - alert: OutboxPending
+        expr: melicore_outbox_pending{job="checkout-engine"} > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox com eventos pendentes por mais de dois minutos"
+          description: "Verifique o poller, o banco e o Kafka."
+
+      - alert: OutboxPublishFailed
+        expr: sum by (job, instance) (increase(melicore_outbox_events_total{job="checkout-engine",result="failed"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falha de publicacao na outbox e na DLQ"
+          description: "Verifique a conectividade com o Kafka e os logs do poller."
+
+      - alert: DeadLetterPublished
+        expr: |
+          (sum by (job, instance) (increase(melicore_outbox_events_total{job="checkout-engine",result="dlq"}[5m])) > 0)
+          or
+          (sum by (job, instance) (increase(melicore_kafka_dlq_published_total{job="checkout-engine"}[5m])) > 0)
+        labels:
+          severity: warning
+        annotations:
+          summary: "Evento publicado na DLQ"
+          description: "Investigue a mensagem antes de solicitar replay manual."
