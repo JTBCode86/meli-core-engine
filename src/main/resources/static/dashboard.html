@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeliCore - Saúde dos Serviços</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --txt:#e2e8f0; --mut:#94a3b8; --up:#22c55e; --down:#ef4444; --unk:#f59e0b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
+  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
+  h1 { margin:0; font-size:1.4rem; }
+  h2 { margin:0 0 12px; font-size:.85rem; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:16px; }
+  .card { background:var(--card); border-radius:10px; padding:16px; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:.8rem; color:#0f172a; }
+  .UP { background:var(--up); } .DOWN { background:var(--down); } .UNKNOWN, .OUT_OF_SERVICE { background:var(--unk); }
+  .big { font-size:1.9rem; font-weight:700; }
+  .row { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid #334155; }
+  .row:last-child { border-bottom:0; }
+  #updated { color:var(--mut); font-size:.85rem; }
+  a { color:#60a5fa; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MeliCore Checkout Engine &mdash; <span id="overall" class="badge UNKNOWN">...</span></h1>
+  <div id="updated">carregando...</div>
+</header>
+
+<section class="grid" id="components"></section>
+
+<section class="grid">
+  <div class="card"><h2>Checkouts aceitos</h2><div class="big" id="accepted">-</div></div>
+  <div class="card"><h2>Pagamentos</h2>
+    <div class="row"><span>Aprovados</span><b id="approved">-</b></div>
+    <div class="row"><span>Recusados</span><b id="declined">-</b></div>
+  </div>
+  <div class="card"><h2>Outbox</h2>
+    <div class="row"><span>Publicados</span><b id="published">-</b></div>
+    <div class="row"><span>DLQ</span><b id="dlq">-</b></div>
+    <div class="row"><span>Falhas</span><b id="failed">-</b></div>
+  </div>
+  <div class="card"><h2>JVM</h2>
+    <div class="row"><span>Heap</span><b id="heap">-</b></div>
+    <div class="row"><span>Threads</span><b id="threads">-</b></div>
+    <div class="row"><span>Uptime</span><b id="uptime">-</b></div>
+  </div>
+</section>
+
+<p id="links">
+  <a href="/actuator/health">/actuator/health</a> &middot;
+  <a href="/actuator/prometheus">/actuator/prometheus</a> &middot;
+  <a href="/api/v1/observability/summary">/api/v1/observability/summary</a>
+</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const mb = b => (b / 1048576).toFixed(0) + ' MB';
+
+function badge(el, status) { el.className = 'badge ' + status; el.textContent = status; }
+
+function render(data) {
+  badge($('overall'), data.status);
+  $('components').innerHTML = '';
+  Object.entries(data.components).forEach(([name, status]) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const title = document.createElement('h2');
+    title.textContent = name;
+    const b = document.createElement('span');
+    badge(b, status);
+    card.append(title, b);
+    $('components').appendChild(card);
+  });
+  $('accepted').textContent = data.checkout.accepted;
+  $('approved').textContent = data.payments.approved;
+  $('declined').textContent = data.payments.declined;
+  $('published').textContent = data.outbox.published;
+  $('dlq').textContent = data.outbox.deadLettered;
+  $('failed').textContent = data.outbox.failed;
+  $('heap').textContent = mb(data.jvm.heapUsedBytes) + ' / ' + mb(data.jvm.heapMaxBytes);
+  $('threads').textContent = data.jvm.threads;
+  $('uptime').textContent = data.jvm.uptimeSeconds + ' s';
+  $('updated').textContent = 'atualizado em ' + new Date().toLocaleTimeString();
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/v1/observability/summary');
+    render(await res.json());
+  } catch (e) {
+    badge($('overall'), 'DOWN');
+    $('updated').textContent = 'falha ao consultar o backend: ' + e.message;
+  }
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

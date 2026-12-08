@@ -1,6 +1,7 @@
 package com.melicore.engine.saga;
 
 import com.melicore.engine.domain.OutboxEvent;
+import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentGatewayService;
 import org.slf4j.Logger;
@@ -18,10 +19,13 @@ public class OrderActivitiesImpl implements OrderActivities {
 
     private final PaymentGatewayService paymentGatewayService;
     private final OutboxRepository outboxRepository;
+    private final CheckoutMetrics metrics;
 
-    public OrderActivitiesImpl(PaymentGatewayService paymentGatewayService, OutboxRepository outboxRepository) {
+    public OrderActivitiesImpl(PaymentGatewayService paymentGatewayService, OutboxRepository outboxRepository,
+                               CheckoutMetrics metrics) {
         this.paymentGatewayService = paymentGatewayService;
         this.outboxRepository = outboxRepository;
+        this.metrics = metrics;
     }
 
     @Override
@@ -57,9 +61,15 @@ public class OrderActivitiesImpl implements OrderActivities {
                 outboxRepository.save(outboxEvent);
             }
             
+            if (approved) {
+                metrics.paymentApproved();
+            } else {
+                metrics.paymentDeclined();
+            }
             return approved;
         } catch (Exception e) {
             log.error("[SAGA] Erro ao processar pagamento: {}", e.getMessage());
+            metrics.paymentDeclined();
             return false;
         }
     }

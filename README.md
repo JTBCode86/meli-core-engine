@@ -228,8 +228,32 @@ O projeto conta com uma suíte de testes automatizada que valida o carregamento 
 
 #### Como Executar via Terminal:
 ```bash
-./mvnw test
+mvn verify
 ```
+
+`verify` executa os testes e o **JaCoCo** (relatório em `target/site/jacoco/index.html`). O build **falha se a cobertura de linhas for inferior a 95%**.
+
+---
+
+## 📊 Observabilidade e Dashboard de Saúde
+
+| Recurso | URL |
+|---|---|
+| Dashboard de saúde dos serviços (HTML, atualiza a cada 5s) | `http://localhost:8080/dashboard.html` |
+| API agregada (saúde + métricas de negócio + JVM) | `http://localhost:8080/api/v1/observability/summary` |
+| Health (DB, Kafka, Temporal, Outbox) / liveness / readiness | `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` |
+| Métricas Prometheus | `/actuator/prometheus` |
+| Prometheus | `http://localhost:9090` |
+| Grafana (dashboard `MeliCore Checkout Engine` provisionado) | `http://localhost:3000` |
+
+Métricas de negócio: `melicore_checkout_requests_total`, `melicore_payments_total{result}`, `melicore_outbox_events_total{result}` e `melicore_outbox_pending` (backlog da outbox; o health `outbox` fica `DOWN` acima de `melicore.outbox.max-pending`, padrão 1000).
+
+---
+
+## 🔄 CI/CD (GitHub Actions)
+
+* **`.github/workflows/ci.yml`**: em push/PR para `main` executa `mvn verify` (testes + gate de 95% de cobertura), publica os relatórios como artefatos e valida o build da imagem Docker.
+* **`.github/workflows/release.yml`**: ao publicar uma tag `vX.Y.Z` (`git tag v1.0.0 && git push origin v1.0.0`) roda o gate de qualidade, publica a imagem em `ghcr.io/<owner>/<repo>` e cria a GitHub Release com o JAR e notas automáticas.
 
 ---
 

@@ -1,9 +1,12 @@
 package com.melicore.engine.controller;
 
+import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.saga.OrderWorkflow;
 import io.temporal.api.common.v1.WorkflowExecution;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -14,21 +17,23 @@ import java.util.UUID;
 public class CheckoutController {
 
     private final WorkflowClient workflowClient;
+    private final CheckoutMetrics metrics;
 
-    public CheckoutController(WorkflowClient workflowClient) {
+    public CheckoutController(WorkflowClient workflowClient, CheckoutMetrics metrics) {
         this.workflowClient = workflowClient;
+        this.metrics = metrics;
     }
 
     // Record para mapear corretamente o JSON enviado pelo k6
     public record CheckoutRequest(
-            Double amount,
+            @Positive Double amount,
             String customerId,
             String productId,
-            Integer quantity
+            @Positive Integer quantity
     ) {}
 
     @PostMapping
-    public ResponseEntity<String> processCheckout(@RequestBody CheckoutRequest request) {
+    public ResponseEntity<String> processCheckout(@Valid @RequestBody CheckoutRequest request) {
         
         String orderId = UUID.randomUUID().toString();
 
@@ -49,6 +54,8 @@ public class CheckoutController {
                 request.quantity() != null ? request.quantity() : 1,
                 request.amount() != null ? request.amount() : 150.00
         );
+
+        metrics.checkoutAccepted();
 
         // Retorna imediatamente 202 Accepted com o ID do workflow gerado
         return ResponseEntity.accepted().body("SUCCESS: Workflow started with ID " + execution.getWorkflowId());
