@@ -4,6 +4,7 @@ import com.melicore.engine.domain.CheckoutOrder;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.saga.OrderActivities;
 import com.melicore.engine.saga.OrderWorkflowImpl;
+import io.opentelemetry.api.OpenTelemetry;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.worker.Worker;
 import org.junit.jupiter.api.AfterEach;
@@ -56,7 +57,8 @@ class CheckoutReconcilerTest {
             callback.accept(new SimpleTransactionStatus());
             return null;
         }).when(transactions).executeWithoutResult(any());
-        reconciler = new CheckoutReconciler(repository, env.getWorkflowClient(), transactions, activities);
+        reconciler = new CheckoutReconciler(repository, env.getWorkflowClient(), transactions, activities,
+                OpenTelemetry.noop().getTracer("test"));
     }
 
     @AfterEach

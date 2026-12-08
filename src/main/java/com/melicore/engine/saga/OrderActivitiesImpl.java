@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.melicore.engine.domain.CheckoutOrder;
 import com.melicore.engine.domain.OutboxEvent;
 import com.melicore.engine.observability.CheckoutMetrics;
+import com.melicore.engine.observability.TraceContext;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentGatewayService;
@@ -12,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.Tracer;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -28,14 +31,17 @@ public class OrderActivitiesImpl implements OrderActivities {
     private final CheckoutOrderRepository orderRepository;
     private final CheckoutMetrics metrics;
     private final ObjectMapper objectMapper;
+    private final Tracer tracer;
 
     public OrderActivitiesImpl(PaymentGatewayService paymentGatewayService, OutboxRepository outboxRepository,
-                               CheckoutOrderRepository orderRepository, CheckoutMetrics metrics, ObjectMapper objectMapper) {
+                               CheckoutOrderRepository orderRepository, CheckoutMetrics metrics, ObjectMapper objectMapper,
+                               Tracer tracer) {
         this.paymentGatewayService = paymentGatewayService;
         this.outboxRepository = outboxRepository;
         this.orderRepository = orderRepository;
         this.metrics = metrics;
         this.objectMapper = objectMapper;
+        this.tracer = tracer;
     }
 
     @Override
@@ -54,6 +60,12 @@ public class OrderActivitiesImpl implements OrderActivities {
     public boolean processPayment(String orderId, Double amount) {
         log.info("[SAGA] Processando pagamento de {} para o pedido {}", amount, orderId);
         CheckoutOrder order = lockedOrder(orderId, amount);
+        return TraceContext.inSpan(tracer, "checkout.payment", SpanKind.INTERNAL,
+                TraceContext.extract(order.getTraceparent(), order.getTracestate()),
+                () -> processLockedPayment(order, orderId, amount));
+    }
+
+    private boolean processLockedPayment(CheckoutOrder order, String orderId, Double amount) {
         if ("FAILED".equals(order.getStatus())) {
             throw new IllegalStateException("Pagamento não pode ser processado para um workflow encerrado");
         }
@@ -86,6 +98,14 @@ public class OrderActivitiesImpl implements OrderActivities {
     public void refundPayment(String orderId, Double amount) {
         log.info("[SAGA COMPENSAÇÃO] Efetuando estorno do pagamento de {} para o pedido {}", amount, orderId);
         CheckoutOrder order = lockedOrder(orderId, amount);
+        TraceContext.inSpan(tracer, "checkout.refund", SpanKind.INTERNAL,
+                TraceContext.extract(order.getTraceparent(), order.getTracestate()), () -> {
+                    refundLockedPayment(order);
+                    return null;
+                });
+    }
+
+    private void refundLockedPayment(CheckoutOrder order) {
         if ("REFUNDED".equals(order.getPaymentStatus())) {
             return;
         }
@@ -118,6 +138,9 @@ public class OrderActivitiesImpl implements OrderActivities {
                     "orderId", orderId, "amount", order.getAmount(), "status", status));
             OutboxEvent event = new OutboxEvent("ORDER", orderId, type, payload);
             event.setId(UUID.nameUUIDFromBytes((type + ":" + orderId).getBytes(StandardCharsets.UTF_8)));
+            var trace = TraceContext.capture();
+            event.setTraceparent(trace.traceparent());
+            event.setTracestate(trace.tracestate());
             outboxRepository.save(event);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Não foi possível serializar o evento de pagamento", e);

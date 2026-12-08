@@ -2,6 +2,7 @@ package com.melicore.engine.service;
 
 import com.melicore.engine.domain.CheckoutOrder;
 import com.melicore.engine.observability.CheckoutMetrics;
+import com.melicore.engine.observability.TraceContext;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -29,7 +30,11 @@ public class CheckoutOrderService {
             return verifyRequest(existing, productId, quantity, amount);
         }
         try {
-            CheckoutOrder created = repository.saveAndFlush(new CheckoutOrder(owner, key, productId, quantity, amount));
+            CheckoutOrder order = new CheckoutOrder(owner, key, productId, quantity, amount);
+            var trace = TraceContext.capture();
+            order.setTraceparent(trace.traceparent());
+            order.setTracestate(trace.tracestate());
+            CheckoutOrder created = repository.saveAndFlush(order);
             metrics.checkoutAccepted();
             return created;
         } catch (DataIntegrityViolationException e) {

@@ -5,6 +5,7 @@ import com.melicore.engine.saga.OrderWorkflowImpl;
 import com.melicore.engine.scheduler.OutboxPoller;
 import com.melicore.engine.service.CheckoutReconciler;
 import com.melicore.engine.repository.CheckoutOrderRepository;
+import com.melicore.engine.repository.OutboxRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.temporal.client.WorkflowClient;
 import io.temporal.testing.TestWorkflowEnvironment;
@@ -55,6 +56,7 @@ class CheckoutFlowIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired CheckoutOrderRepository repository;
+    @Autowired OutboxRepository outbox;
     @Autowired CheckoutReconciler reconciler;
     @Autowired TestWorkflowEnvironment env;
     @MockBean OutboxPoller outboxPoller;
@@ -69,6 +71,7 @@ class CheckoutFlowIntegrationTest {
         String value = token.get("token").asText();
         String payload = "{\"productId\":\"produto\",\"quantity\":2,\"amount\":25.00}";
         var first = mvc.perform(post("/api/v1/checkout").with(auth).session(session)
+                        .header("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")
                         .header(header, value).header("Idempotency-Key", "integration-key")
                         .contentType(MediaType.APPLICATION_JSON).content(payload))
                 .andExpect(status().isAccepted()).andReturn();
@@ -79,13 +82,19 @@ class CheckoutFlowIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn();
         assertThat(retry.getResponse().getHeader("Location")).isEqualTo(location);
         assertThat(repository.count()).isEqualTo(1);
+        String requestTrace = repository.findAll().get(0).getTraceparent();
+        assertThat(requestTrace).contains("0123456789abcdef0123456789abcdef");
         mvc.perform(post("/api/v1/checkout").with(auth).session(session)
                         .header(header, value).header("Idempotency-Key", "integration-key")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"productId\":\"outro\"}"))
                 .andExpect(status().isConflict());
         reconciler.reconcile();
+        String workflowTrace = repository.findAll().get(0).getTraceparent();
+        assertThat(workflowTrace).contains("0123456789abcdef0123456789abcdef").isNotEqualTo(requestTrace);
         String workflowId = location.substring(location.lastIndexOf('/') + 1);
         env.getWorkflowClient().newUntypedWorkflowStub(workflowId).getResult(String.class);
+        assertThat(outbox.findAll()).singleElement().satisfies(event ->
+                assertThat(event.getTraceparent()).contains("0123456789abcdef0123456789abcdef"));
         reconciler.reconcile();
         mvc.perform(get(location).with(auth)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))

@@ -11,6 +11,7 @@ import com.melicore.engine.scheduler.OutboxPoller;
 import com.melicore.engine.service.DeadLetterReplayService;
 import com.melicore.engine.service.PaymentProjectionService;
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -53,12 +55,30 @@ class PaymentMessagingIntegrationTest {
     @Test
     void publishesProjectsAndManuallyReplaysWithoutDuplicateEffects() throws Exception {
         CheckoutOrder order = orders.saveAndFlush(new CheckoutOrder("user", "messaging-key", "p", 1, new BigDecimal("10.00")));
+        order.setTraceparent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
+        order.setTracestate("vendor=value");
+        orders.saveAndFlush(order);
         String id = order.getId().toString();
         assertThat(activities.processPayment(id, 10.0)).isTrue();
         poller.pollOutboxEvents();
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
                 assertThat(projections.findById(order.getId())).isPresent().get()
                         .extracting(PaymentProjection::getStatus).isEqualTo("APPROVED"));
+        TopicPartition events = new TopicPartition(KafkaTopicConfig.ORDERS_EVENTS_TOPIC, 0);
+        try (Consumer<String, String> consumer = consumerFactory.createConsumer()) {
+            consumer.assign(List.of(events));
+            consumer.seekToBeginning(List.of(events));
+            AtomicReference<ConsumerRecord<String, String>> found = new AtomicReference<>();
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                consumer.poll(Duration.ofSeconds(1)).records(events).stream()
+                        .filter(record -> id.equals(record.key())).findFirst().ifPresent(found::set);
+                assertThat(found.get()).isNotNull();
+                assertThat(new String(found.get().headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8))
+                        .startsWith("00-0123456789abcdef0123456789abcdef-");
+                assertThat(new String(found.get().headers().lastHeader("tracestate").value(), StandardCharsets.UTF_8))
+                        .isEqualTo("vendor=value");
+            });
+        }
         activities.refundPayment(id, 10.0);
         poller.pollOutboxEvents();
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
