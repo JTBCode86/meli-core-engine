@@ -38,6 +38,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
@@ -132,6 +133,7 @@ class FailureRecoveryIntegrationTest {
     @Autowired CheckoutMetrics metrics;
     @Autowired Tracer tracer;
     @Autowired TransactionTemplate transactions;
+    @Autowired JdbcTemplate jdbc;
     @Autowired KafkaTemplate<String, String> kafka;
     @Autowired ConsumerFactory<String, String> consumers;
     @Autowired DeadLetterReplayService replay;
@@ -189,6 +191,7 @@ class FailureRecoveryIntegrationTest {
 
     @Test
     void kafkaOutageLeavesOutboxPendingAndRecoveryPublishesIt() throws Exception {
+        jdbc.execute("CREATE ALIAS IF NOT EXISTS CLOCK_TIMESTAMP FOR \"com.melicore.engine.TestDatabaseClock.now\"");
         CheckoutOrder order = checkout.create("test-user", UUID.randomUUID().toString(), "product", 1, new BigDecimal("10.00"));
         assertThat(activities.processPayment(order.getId().toString(), 10.0)).isTrue();
         UUID eventId = outbox.findByProcessedFalse().stream()
@@ -211,6 +214,7 @@ class FailureRecoveryIntegrationTest {
             }
         }
         assertThat(outbox.findById(eventId).orElseThrow().isProcessed()).isFalse();
+        jdbc.update("UPDATE outbox_events SET last_attempted_at = CURRENT_TIMESTAMP - INTERVAL '31' SECOND WHERE id = ?", eventId);
         var recovered = new OutboxPoller(outbox, kafka, metrics, tracer);
         transactions.executeWithoutResult(status -> recovered.pollOutboxEvents());
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {

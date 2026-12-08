@@ -44,23 +44,19 @@ Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka
 
 ## 🎥 Demonstração em Ação
 
-Os GIFs de checkout e observabilidade são sequências de capturas de uma versão anterior da interface, sem a autenticação e o histórico atuais; não são gravações contínuas. A animação do fluxo também representa uma versão anterior: ela não mostra o consumidor, a projeção de pagamentos ou o replay manual da DLQ. O diagrama abaixo descreve a arquitetura atual.
+Os GIFs mostram capturas da interface atual com dados simulados; não são gravações contínuas nem demonstram a autenticação ou o funcionamento real do backend. Para o fluxo completo, consulte o diagrama de arquitetura abaixo.
 
 ### Checkout e acompanhamento
 
-Envio de um checkout pela interface e acompanhamento do resultado consultado no backend:
+Capturas ilustrativas do envio de checkout, acompanhamento e histórico:
 
 ![Demonstração da interface de checkout e acompanhamento](docs/demo-checkout-interface.gif)
 
 ### Saúde e métricas
 
-Dashboard antes e depois de um checkout, mostrando saúde dos serviços e contadores:
+Capturas ilustrativas do dashboard antes e depois de um checkout:
 
 ![Dashboard de saúde e métricas de checkout](docs/demo-saude-servicos.gif)
-
-### Fluxo da informação
-
-![Fluxo entre cliente, API, PostgreSQL, Temporal, outbox, Kafka e observabilidade](docs/fluxo-checkout-persistente.gif)
 
 ## Arquitetura
 
@@ -86,6 +82,8 @@ flowchart LR
     API -->|resumo de saúde e métricas| D[Dashboard]
     M[Prometheus] -->|coleta métricas| API
     G[Grafana] -->|consulta métricas| M
+    M -->|alertas| AM[Alertmanager]
+    AM -->|webhook local| AR[Receptor de demonstração]
     API -.->|traces OTLP| J[Jaeger]
     R -.->|traces OTLP| J
     W -.->|traces OTLP| J
@@ -96,11 +94,11 @@ flowchart LR
 1. A API autentica a conta local e registra o pedido e a chave de idempotência no PostgreSQL. Ela retorna `202 Accepted` e o endereço de consulta.
 2. O reconciliador procura pedidos pendentes, inicia `OrderWorkflow` na fila `CHECKOUT_TASK_QUEUE` e grava o resultado no banco. Após uma interrupção, consulta o Temporal antes de tentar iniciar o mesmo identificador novamente. Em workflows encerrados com falha, também reconcilia o pagamento local.
 3. O worker executa as atividades simuladas de reserva de estoque, pagamento e geração de etiqueta. Em falhas previstas, o workflow aciona compensações simuladas.
-4. A aprovação ou o estorno atualiza o estado de pagamento do pedido e grava o evento correspondente na mesma transação PostgreSQL. Cada poller bloqueia até 25 eventos pendentes com `FOR UPDATE SKIP LOCKED` e publica no Kafka ou tenta a DLQ; se ambas as publicações falharem, o evento permanece pendente.
+4. A aprovação ou o estorno atualiza o estado de pagamento do pedido e grava o evento correspondente na mesma transação PostgreSQL. Cada poller bloqueia até 25 eventos pendentes com `FOR UPDATE SKIP LOCKED` e publica no Kafka ou tenta a DLQ; se ambas as publicações falharem, o evento permanece pendente e aguarda pelo menos 30 segundos desde a tentativa antes de ser elegível novamente.
 5. O consumidor valida e deduplica os eventos, mantendo uma projeção persistente de pagamentos. Falhas após novas tentativas vão para a DLQ; o replay é manual.
 6. A interface consulta o pedido e seu histórico no banco. O dashboard consulta o resumo de observabilidade; Prometheus e Grafana permitem acompanhar métricas históricas. A projeção é interna e não é exibida nessa interface.
 
-**Tecnologias:** Java 21, Spring Boot, Temporal SDK, PostgreSQL, Flyway, Kafka, Resilience4j, Actuator, Micrometer, OpenTelemetry, Jaeger, Prometheus, Grafana, JUnit, JaCoCo e k6.
+**Tecnologias:** Java 21, Spring Boot, Temporal SDK, PostgreSQL, Flyway, Kafka, Resilience4j, Actuator, Micrometer, OpenTelemetry, Jaeger, Prometheus, Alertmanager, Grafana, JUnit, JaCoCo e k6.
 
 ## Trade-offs arquiteturais
 
@@ -108,7 +106,7 @@ flowchart LR
 |---|---|---|
 | Checkout assíncrono com Temporal | Desacopla a resposta HTTP das etapas e permite retentativas e compensações. | Exige acompanhamento posterior, operação do Temporal e retenção adequada do histórico; o caso `PENDING` sem histórico permanece ambíguo. |
 | Pedido e evento na outbox em uma transação | Evita confirmar localmente uma aprovação ou estorno sem registrar seu evento. | O polling adiciona latência; PostgreSQL e Kafka não formam uma transação única. |
-| Outbox em lotes com `FOR UPDATE SKIP LOCKED` | Pollers concorrentes usam lotes distintos sem esperar por linhas já bloqueadas; falhas são rotacionadas para trás de eventos ainda não tentados. | Cada transação mantém até 25 bloqueios durante chamadas ao Kafka; retentativas não têm backoff. Não garante ordem global nem entrega única. |
+| Outbox em lotes com `FOR UPDATE SKIP LOCKED` | Pollers concorrentes usam lotes distintos sem esperar por linhas já bloqueadas; falhas aguardam 30 segundos e não impedem eventos ainda não tentados. | Cada transação mantém até 25 bloqueios durante chamadas ao Kafka; o intervalo é fixo, sem jitter ou limite de tentativas. Não garante ordem global nem entrega única. |
 | Entrega at-least-once e consumidor idempotente | Permite repetir publicações e protege a projeção local contra duplicatas. | Há consistência eventual e possível duplicação; efeitos externos ainda precisam de idempotência própria. |
 | Bloqueio pessimista por pedido | Serializa tentativas locais de pagamento e reconciliação. | Mantém a transação e o bloqueio durante a chamada simulada, reduzindo concorrência; não resolve falhas entre provedor e commit. |
 | DLQ com replay manual | Preserva mensagens problemáticas e exige intervenção deliberada. | Demanda monitoramento e operação humana; replay sem correção pode falhar novamente e não possui auditoria ou papéis dedicados. |
@@ -221,6 +219,8 @@ Checkouts criados antes desta versão não possuem registro associado a uma cont
 
 O poller envia eventos com identificador, tipo e chave do pedido para `orders.events`. Uma falha de publicação leva à tentativa em `orders.dlq`; se esta também falhar, o registro continua pendente na outbox. O consumidor tenta novamente o processamento em caso de falha e, após três novas tentativas com intervalo de dois segundos, envia a mensagem à DLQ. Se a publicação na DLQ falhar, a falha é propagada.
 
+Quando os dois envios da outbox falham, a próxima tentativa fica inelegível por 30 segundos, medidos pelo relógio do PostgreSQL. O poller continua executando a cada cinco segundos e pode processar outros eventos. Não há jitter nem limite de tentativas; uma transação que falhe antes do commit não persiste a espera.
+
 O processamento grava o identificador do evento e a projeção na mesma transação. Duplicatas com o mesmo conteúdo não alteram a projeção; reutilização de identificador com dados diferentes é rejeitada. Uma aprovação atrasada não reverte um estorno. Eventos antigos sem identificador no cabeçalho usam um identificador derivado do tipo e do pedido.
 
 Para reprocessar, primeiro identifique a partição e o offset no Kafka e investigue e corrija a causa. Depois use a sessão autenticada e o token CSRF obtidos no exemplo de checkout:
@@ -258,7 +258,7 @@ O Prometheus avalia as regras de `observability/alerts.yml` a cada 30 segundos. 
 
 Os limiares são exemplos, não objetivos de serviço. Um backlog continuamente positivo pode representar eventos diferentes e não mede a idade do mais antigo. O alerta de DLQ mede **publicações recentes**, não o número de mensagens ainda não resolvidas; o replay não remove mensagens da DLQ. As contagens são locais à aplicação e podem incluir duplicatas ou perder incrementos entre coletas e reinicializações. Se o banco estiver indisponível, a medição do backlog pode ficar indisponível mesmo com a coleta HTTP funcionando.
 
-Não há Alertmanager ou envio de notificações: os alertas ficam visíveis no Prometheus e no Grafana. A própria indisponibilidade do Prometheus não é detectada por essas regras. Antes de produção, defina limiares, roteamento, responsáveis, monitoramento externo e procedimentos de resposta.
+O Alertmanager recebe os alertas do Prometheus e envia notificações de disparo e resolução ao receptor HTTP local. Veja http://localhost:9093 e `docker compose logs alert-receiver`; o receptor registra apenas nome, estado, job e instância. É uma demonstração local, não uma notificação para uma pessoa ou serviço externo: para isso, configure um receiver apropriado em `observability/alertmanager.yml` com gestão segura de credenciais, TLS e rede. A própria indisponibilidade do Prometheus ou Alertmanager não é detectada por essas regras. Antes de produção, defina limiares, roteamento, responsáveis, monitoramento externo e procedimentos de resposta.
 
 #### Procedimento de resposta
 
@@ -288,7 +288,11 @@ As regras de alerta são verificadas no CI com `promtool`, incluindo disparo, re
 ```powershell
 docker run --rm -v "${PWD}\observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
 docker run --rm -v "${PWD}\observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v2.53.0 test rules /etc/prometheus/alerts.test.yml
+docker run --rm -v "${PWD}\observability:/etc/alertmanager:ro" --entrypoint amtool prom/alertmanager:v0.27.0 check-config /etc/alertmanager/alertmanager.yml
+docker run --rm -v "${PWD}\observability:/app:ro" -w /app node:22-alpine node --test alert-receiver.test.js
 ```
+
+`bash tests/alerting/smoke.sh` cria sua própria rede e contêineres e verifica as notificações de disparo e resolução desde o Prometheus até o receptor, simulando indisponibilidade e recuperação do target; não interrompe os serviços existentes.
 
 Os testes de recuperação exercitam:
 
@@ -308,7 +312,7 @@ mvn -B -ntp "-Dtest=RealServiceRecoveryIntegrationTest" test
 Remove-Item Env:MELICORE_REAL_RECOVERY_TESTS
 ```
 
-O CI também executa esses cenários separadamente. O teste de crash cobre somente a interrupção do contêiner PostgreSQL com seu armazenamento preservado, não a perda de disco ou do host, nem a interrupção do processo da aplicação ou reinicialização de Kafka e Temporal. O teste concorrente usa dois pollers no mesmo processo, com transações separadas; não comprova alta disponibilidade ou desempenho de múltiplas instalações.
+O CI também executa esses cenários separadamente. Além do crash do PostgreSQL, um teste encerra abruptamente uma JVM de teste após confirmação Kafka e antes do commit e inicia outra JVM para republicar o evento; o consumidor verifica a deduplicação. O poller é chamado diretamente em uma transação nos processos de teste. O teste concorrente de lotes usa dois pollers no mesmo processo, com transações separadas. Não são testadas perda de disco ou host, reinicialização de Kafka ou Temporal, nem alta disponibilidade de múltiplas instalações.
 
 O teste adicional de migração PostgreSQL é executado no CI e, localmente, quando `MELICORE_TEST_POSTGRES_URL` e `MELICORE_TEST_POSTGRES_PASSWORD` são definidos. Use exclusivamente um banco descartável e vazio: o teste aplica migrações e insere registros.
 
@@ -321,7 +325,22 @@ docker run --rm -i \
   grafana/k6 run - < tests/k6/k6-spike-test.js
 ```
 
-O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de produção ou meta de TPS.
+O script usa até 50 usuários virtuais e verifica taxa de falhas HTTP, p95 e checks; não comprova uma capacidade de produção ou meta de TPS.
+
+Há ainda um teste de carga optativo no CI com aplicação em JVM própria e serviços descartáveis: 80 requisições de criação, oito clientes concorrentes, pelo menos 76 respostas `202` e p95 abaixo de 3 segundos. Ele mede apenas a aceitação HTTP neste ambiente, não a conclusão dos workflows nem throughput sustentado. Para executá-lo localmente:
+
+```powershell
+$env:MELICORE_REAL_RECOVERY_TESTS = "true"
+$env:MELICORE_LOAD_TESTS = "true"
+mvn -B -ntp "-Dtest=RealServiceRecoveryIntegrationTest#isolatedConcurrentCheckoutLoadMeetsDidacticThresholds" test
+Remove-Item Env:MELICORE_REAL_RECOVERY_TESTS, Env:MELICORE_LOAD_TESTS
+```
+
+### Implantação entre versões da outbox
+
+Versões anteriores à coordenação não respeitam `SKIP LOCKED`: não execute pollers antigos e novos simultaneamente no mesmo banco. Para a atualização didática, interrompa todas as instâncias antigas e confirme seu encerramento; inicie a nova versão, aguarde o Flyway aplicar as migrações e confirme saúde, backlog e publicação antes de adicionar outras instâncias novas. Haverá indisponibilidade durante a troca. O poller pode ser desabilitado em uma instância com `melicore.outbox.poller.enabled=false`; isso não desabilita o restante da aplicação.
+
+Para voltar à versão antiga compatível com o esquema, primeiro interrompa todas as instâncias novas e só então inicie as antigas. Confirme a compatibilidade das migrações e acompanhe a outbox e a DLQ; não reverta ou apague dados apenas para silenciar alertas. Este procedimento operacional não é um mecanismo automático de fencing nem uma estratégia de implantação sem downtime.
 
 ## CI e releases
 
@@ -334,7 +353,7 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 - O estado de pagamento e a outbox são atômicos no PostgreSQL, mas Kafka e banco não compartilham transação: a entrega é **at-least-once**, não exactly-once. Falhas ou confirmações incertas podem gerar duplicatas, inclusive na DLQ. A projeção é eventualmente consistente e sua deduplicação não protege efeitos externos.
 - O bloqueio do pedido serializa tentativas locais de pagamento e mantém uma transação aberta durante a chamada ao gateway simulado. Em uma integração real isso pode reduzir throughput e não impede cobrança duplicada após falha entre a resposta do provedor e o commit.
 - Se um workflow falhar sem receber a confirmação de uma aprovação já gravada, o reconciliador realiza o estorno simulado e grava o evento na mesma transação. Tentativas tardias não iniciam pagamentos depois de o pedido ser marcado como `FAILED`. Não há consulta a provedor real: `REVIEW` exige investigação manual e não comprova se houve cobrança externa. Não existe interface para resolver esses casos automaticamente.
-- O poller mantém bloqueios de até 25 eventos durante a publicação. Falhas são rotacionadas após eventos ainda não tentados, mas não há backoff; duplicatas continuam possíveis se o Kafka confirmar e a transação do banco falhar. Versões antigas do poller não usam esses bloqueios e não são coordenadas durante uma implantação mista.
+- O poller mantém bloqueios de até 25 eventos durante a publicação. Falhas em ambos os tópicos aguardam 30 segundos, sem jitter ou limite de tentativas; duplicatas continuam possíveis se o Kafka confirmar e a transação do banco falhar. Versões antigas do poller não usam esses bloqueios e não são coordenadas durante uma implantação mista.
 - A migração marca como aprovados pedidos antigos com evento de aprovação na outbox; ela não reconstrói estornos simulados anteriores nem a projeção histórica. Eventos já removidos do Kafka pela retenção não serão automaticamente reprojetados.
 - A publicação na DLQ marca o evento da outbox como processado; o diagnóstico e o replay são manuais. Não há gestão de permissões de operador, auditoria de replay ou política automatizada de retenção e tratamento da DLQ.
 - A instrumentação é limitada aos pontos descritos na seção de tracing; não representa todos os componentes e chamadas internas do fluxo. Não há retenção durável, TLS ou controle de acesso no Jaeger local.

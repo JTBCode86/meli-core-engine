@@ -13,16 +13,18 @@ export const options = {
   thresholds: {
     http_req_failed: ['rate<0.05'],
     http_req_duration: ['p(95)<3000'], // Permite até 3 segundos no percentil 95
+    checks: ['rate>0.95'],
   },
 };
 
 export default function () {
-  const url = 'http://host.docker.internal:8080/api/v1/checkout';
+  const baseUrl = __ENV.MELICORE_BASE_URL || 'http://host.docker.internal:8080';
+  const url = `${baseUrl}/api/v1/checkout`;
   const username = __ENV.MELICORE_DEMO_USERNAME || 'demo';
   const password = __ENV.MELICORE_DEMO_PASSWORD;
   if (!password) throw new Error('Defina MELICORE_DEMO_PASSWORD para o teste de carga.');
   const authorization = 'Basic ' + encoding.b64encode(`${username}:${password}`);
-  const csrfResponse = http.get('http://host.docker.internal:8080/api/v1/csrf', {
+  const csrfResponse = http.get(`${baseUrl}/api/v1/csrf`, {
     headers: { Authorization: authorization },
   });
   if (csrfResponse.status !== 200) throw new Error(`Falha ao obter CSRF: HTTP ${csrfResponse.status}`);

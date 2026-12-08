@@ -1,0 +1,12 @@
+route:
+  receiver: local-webhook
+  group_by: ['alertname', 'job', 'instance']
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: local-webhook
+    webhook_configs:
+      - url: http://alert-receiver:8080/alerts
+        send_resolved: true
