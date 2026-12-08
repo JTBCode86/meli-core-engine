@@ -1,5 +1,6 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
+import encoding from 'k6/encoding';
 
 export const options = {
   stages: [
@@ -17,9 +18,17 @@ export const options = {
 
 export default function () {
   const url = 'http://host.docker.internal:8080/api/v1/checkout';
+  const username = __ENV.MELICORE_DEMO_USERNAME || 'demo';
+  const password = __ENV.MELICORE_DEMO_PASSWORD;
+  if (!password) throw new Error('Defina MELICORE_DEMO_PASSWORD para o teste de carga.');
+  const authorization = 'Basic ' + encoding.b64encode(`${username}:${password}`);
+  const csrfResponse = http.get('http://host.docker.internal:8080/api/v1/csrf', {
+    headers: { Authorization: authorization },
+  });
+  if (csrfResponse.status !== 200) throw new Error(`Falha ao obter CSRF: HTTP ${csrfResponse.status}`);
+  const csrf = csrfResponse.json();
 
   const payload = JSON.stringify({
-    customerId: `USER-${__VU}`,
     productId: 'PROD-MELI-01',
     quantity: 1,
     amount: 150.00
@@ -28,7 +37,9 @@ export default function () {
   const params = {
     headers: {
       'Content-Type': 'application/json',
-      'X-Idempotency-Key': `IDEM-${__VU}-${__ITER}-${Date.now()}`
+      Authorization: authorization,
+      'Idempotency-Key': `IDEM-${__VU}-${__ITER}-${Date.now()}`,
+      [csrf.headerName]: csrf.token,
     },
     timeout: '10s', // Força o k6 a esperar até 10 segundos pela resposta do servidor
   };
