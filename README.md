@@ -259,6 +259,14 @@ mvn verify
 
 O comando executa os testes e o JaCoCo; o build falha se a cobertura de linhas medida for inferior a **95%**. A classe de entrada `CheckoutEngineApplication` é excluída da medição. O relatório está em `target/site/jacoco/index.html`. Os testes usam H2, Kafka embarcado e ambiente de teste do Temporal quando aplicável. O selo de cobertura representa o limite configurado, não uma medição dinâmica.
 
+Os testes de recuperação exercitam:
+
+- Kafka: um produtor aponta para um endpoint local que não responde; após falhas no tópico principal e na DLQ, o evento permanece na outbox e é publicado usando outro produtor conectado ao Kafka embarcado.
+- Temporal: um cliente aponta para um endpoint local que não responde; o pedido permanece pendente e depois é reconciliado usando o ambiente de teste do Temporal.
+- Banco: uma falha de aquisição de conexão é injetada no H2, tanto na criação de checkout quanto no processamento de evento. Neste último caso, após as tentativas, o evento vai à DLQ e o replay manual, repetido após a recuperação, preserva a projeção e a deduplicação.
+
+Esses cenários usam dependências isoladas ou falhas injetadas, sem interromper os serviços do Compose. Não substituem testes de reinicialização de processos, perda de dados, concorrência distribuída ou recuperação em PostgreSQL, Kafka e Temporal reais.
+
 O teste adicional de migração PostgreSQL é executado quando `MELICORE_TEST_POSTGRES_URL` e `MELICORE_TEST_POSTGRES_PASSWORD` são definidos. Use exclusivamente um banco descartável e vazio: o teste aplica migrações e insere registros.
 
 Para executar o teste de carga com Docker, passe as variáveis de autenticação ao contêiner e use um shell compatível com redirecionamento:

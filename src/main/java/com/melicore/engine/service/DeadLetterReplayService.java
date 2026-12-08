@@ -61,7 +61,7 @@ public class DeadLetterReplayService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Reenvio interrompido", e);
-        } catch (KafkaException | ExecutionException | TimeoutException e) {
+        } catch (KafkaException | org.springframework.kafka.KafkaException | ExecutionException | TimeoutException e) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Falha ou confirmação incerta no reenvio à fila principal", e);
         }

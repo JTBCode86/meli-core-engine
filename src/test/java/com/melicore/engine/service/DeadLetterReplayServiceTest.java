@@ -94,4 +94,12 @@ class DeadLetterReplayServiceTest {
         assertThatThrownBy(() -> service.replay(0, 3)).isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
+
+    @Test
+    void reportsSynchronousPublishFailureAsUnavailable() {
+        provideRecord();
+        when(kafka.send(any(ProducerRecord.class))).thenThrow(new org.springframework.kafka.KafkaException("send failed"));
+        assertThatThrownBy(() -> service.replay(0, 3)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
 }

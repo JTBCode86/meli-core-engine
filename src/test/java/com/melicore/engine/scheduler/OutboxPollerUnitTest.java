@@ -77,6 +77,20 @@ class OutboxPollerUnitTest {
     }
 
     @Test
+    void fallsBackToDlqWhenSendThrowsSynchronously() {
+        OutboxEvent event = event();
+        when(repository.findByProcessedFalse()).thenReturn(List.of(event));
+        when(kafka.send(any(ProducerRecord.class)))
+                .thenThrow(new org.springframework.kafka.KafkaException("send failed"))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        poller.pollOutboxEvents();
+
+        assertThat(event.isProcessed()).isTrue();
+        verify(metrics).outboxDeadLettered();
+    }
+
+    @Test
     void keepsEventPendingWhenDlqAlsoFails() {
         OutboxEvent event = event();
         when(repository.findByProcessedFalse()).thenReturn(List.of(event));
