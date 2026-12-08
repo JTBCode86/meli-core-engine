@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeliCore - Sobre o projeto</title>
+<link rel="stylesheet" href="/navigation.css">
+<style>
+  :root { font-family:system-ui,Segoe UI,Arial,sans-serif; color:#25334a; background:#f4f6f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; }
+  main { max-width:1040px; margin:40px auto; padding:0 24px; }
+  .eyebrow { color:#2563b4; font-weight:700; font-size:.8rem; letter-spacing:.08em; text-transform:uppercase; }
+  h1 { font-size:clamp(1.8rem,4vw,2.7rem); margin:8px 0; color:#17365f; }
+  .intro { max-width:760px; color:#52637b; font-size:1.1rem; line-height:1.6; margin:0 0 28px; }
+  .layout { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+  .card { background:#fff; border:1px solid #dfe5ee; border-radius:14px; padding:24px; box-shadow:0 8px 24px #172f4a0a; min-width:0; overflow-wrap:anywhere; }
+  h2 { color:#17365f; font-size:1.2rem; margin:0 0 12px; }
+  p, li { line-height:1.6; }
+  p:last-child { margin-bottom:0; }
+  ul { padding-left:20px; margin-bottom:0; }
+  .notice { margin-top:24px; border-left:4px solid #2563c4; background:#e9f1ff; border-radius:4px; padding:16px; }
+  .actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:24px; }
+  .actions a { background:#2563c4; border-radius:8px; color:#fff; padding:12px 18px; font-weight:700; text-decoration:none; max-width:100%; overflow-wrap:anywhere; }
+  .actions a:hover { background:#174c9d; }
+  .actions a:focus-visible { outline:3px solid #2563c4; outline-offset:3px; }
+  @media(max-width:700px) { main { margin:28px auto; } .layout { grid-template-columns:minmax(0,1fr); } }
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="site-header__inner">
+    <a class="site-brand" href="/checkout.html">MeliCore</a>
+    <nav class="site-nav" aria-label="Navegação principal">
+      <a href="/checkout.html">Checkout</a>
+      <a href="/dashboard.html">Saúde dos serviços</a>
+      <a href="/sobre.html" aria-current="page">Sobre</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <div class="eyebrow">Projeto demonstrativo</div>
+  <h1>Sobre o MeliCore</h1>
+  <p class="intro">Um protótipo de checkout distribuído para explorar como pedidos, eventos e serviços trabalham juntos em um fluxo assíncrono.</p>
+  <div class="layout">
+    <section class="card">
+      <h2>Como surgiu</h2>
+      <p>O projeto foi criado no contexto do bootcamp Desenvolva+ Semi Senior do Mercado Livre, como uma oportunidade de colocar conceitos de arquitetura e desenvolvimento em prática.</p>
+      <p>Seu objetivo é tornar visíveis as decisões e os desafios de um sistema distribuído, incluindo recuperação de falhas e acompanhamento operacional.</p>
+    </section>
+    <section class="card">
+      <h2>O que você pode explorar</h2>
+      <ul>
+        <li>Criação e acompanhamento de pedidos assíncronos.</li>
+        <li>Orquestração SAGA com Temporal e publicação de eventos com Kafka e outbox transacional.</li>
+        <li>Saúde dos serviços, métricas e rastreamento com Prometheus, Grafana e Jaeger.</li>
+      </ul>
+    </section>
+  </div>
+  <p class="notice"><strong>Ambiente didático:</strong> estoque, pagamento, estorno e envio são simulados. Este é um projeto demonstrativo independente, sem vínculo oficial com o Mercado Livre.</p>
+  <div class="actions">
+    <a href="/checkout.html">Experimentar o checkout</a>
+    <a href="/dashboard.html">Ver saúde dos serviços</a>
+  </div>
+</main>
+</body>
+</html>

@@ -24,9 +24,11 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -60,6 +62,17 @@ class CheckoutFlowIntegrationTest {
     @Autowired CheckoutReconciler reconciler;
     @Autowired TestWorkflowEnvironment env;
     @MockBean OutboxPoller outboxPoller;
+
+    @Test
+    void aboutPageAndNavigationRequireAuthentication() throws Exception {
+        var auth = httpBasic("test-user", "test-only-password");
+        for (String resource : new String[]{"/sobre.html", "/navigation.css"}) {
+            mvc.perform(get(resource)).andExpect(status().isUnauthorized());
+            mvc.perform(get(resource).with(auth)).andExpect(status().isOk());
+        }
+        mvc.perform(get("/sobre.html").with(auth))
+                .andExpect(content().string(containsString("Desenvolva+ Semi Senior")));
+    }
 
     @Test
     void authenticatedRetryPersistsOneOrderAndItsResult() throws Exception {

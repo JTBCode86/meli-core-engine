@@ -4,14 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeliCore - Saúde dos Serviços</title>
+<link rel="stylesheet" href="/navigation.css">
 <style>
   :root { --bg:#f4f6f9; --card:#fff; --txt:#25334a; --mut:#52637b; --up:#22c55e; --down:#ef4444; --unk:#f59e0b; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
-  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin:-24px -24px 24px; padding:24px; background:#ffe600; color:#17365f; }
+  .site-header { margin:-24px -24px 24px; }
+  .page-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; color:#17365f; }
   h1 { margin:0; font-size:1.4rem; }
   h2 { margin:0 0 12px; font-size:.85rem; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:16px; margin-bottom:16px; }
   .card { background:var(--card); border:1px solid #dfe5ee; border-radius:10px; padding:16px; }
   .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:.8rem; color:#0f172a; }
   .UP { background:var(--up); } .DOWN { background:var(--down); } .UNKNOWN, .OUT_OF_SERVICE { background:var(--unk); }
@@ -19,14 +21,31 @@
   .row { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid #dfe5ee; }
   .row:last-child { border-bottom:0; }
   #updated { color:var(--mut); font-size:.85rem; }
+  .resources { margin-top:28px; }
+  .resources > h2 { font-size:1rem; color:#17365f; text-transform:none; letter-spacing:0; }
+  .resource-link { display:block; color:#17365f; font-weight:700; text-decoration:none; overflow-wrap:anywhere; }
+  .resource-link:hover { color:#174c9d; text-decoration:underline; }
+  .resource-link:focus-visible { outline:3px solid #2563c4; outline-offset:3px; }
+  .resource-description { margin:8px 0 0; color:var(--mut); font-size:.9rem; line-height:1.5; }
   a { color:#174c9d; }
 </style>
 </head>
 <body>
-<header>
-  <h1>MeliCore Checkout Engine &mdash; <span id="overall" class="badge UNKNOWN">...</span></h1>
-  <div><a href="/checkout.html">Checkout</a> &middot; <span id="updated">carregando...</span></div>
+<header class="site-header">
+  <div class="site-header__inner">
+    <a class="site-brand" href="/checkout.html">MeliCore</a>
+    <nav class="site-nav" aria-label="Navegação principal">
+      <a href="/checkout.html">Checkout</a>
+      <a href="/dashboard.html" aria-current="page">Saúde dos serviços</a>
+      <a href="/sobre.html">Sobre</a>
+    </nav>
+  </div>
 </header>
+
+<div class="page-heading">
+  <h1>MeliCore Checkout Engine &mdash; <span id="overall" class="badge UNKNOWN">...</span></h1>
+  <span id="updated">carregando...</span>
+</div>
 
 <section class="grid" id="components"></section>
 
@@ -48,11 +67,23 @@
   </div>
 </section>
 
-<p id="links">
-  <a href="/actuator/health">/actuator/health</a> &middot;
-  <a href="/actuator/prometheus">/actuator/prometheus</a> &middot;
-  <a href="/api/v1/observability/summary">/api/v1/observability/summary</a>
-</p>
+<section class="resources" aria-labelledby="resources-title">
+  <h2 id="resources-title">Recursos de observabilidade</h2>
+  <div class="grid">
+    <div class="card">
+      <a class="resource-link" href="/actuator/health">Saúde detalhada &rarr;</a>
+      <p class="resource-description">Consulte o estado da aplicação e suas dependências.</p>
+    </div>
+    <div class="card">
+      <a class="resource-link" href="/actuator/prometheus">Métricas Prometheus &rarr;</a>
+      <p class="resource-description">Explore as métricas expostas para coleta.</p>
+    </div>
+    <div class="card">
+      <a class="resource-link" href="/api/v1/observability/summary">Resumo de observabilidade &rarr;</a>
+      <p class="resource-description">Veja os dados usados neste painel em formato JSON.</p>
+    </div>
+  </div>
+</section>
 
 <script>
 const $ = id => document.getElementById(id);

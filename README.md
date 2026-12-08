@@ -6,7 +6,7 @@
 ![Temporal](https://img.shields.io/badge/orquestra%C3%A7%C3%A3o-Temporal-0052CC)
 ![Cobertura mínima de linhas: 95%](https://img.shields.io/badge/cobertura%20m%C3%ADnima-95%25-2EA44F)
 
-Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka. A aplicação reúne API, pedidos persistidos, interface de checkout e observabilidade para demonstrar orquestração SAGA e publicação de eventos por outbox.
+Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka, criado no contexto do bootcamp Desenvolva+ Semi Senior do Mercado Livre. A aplicação reúne API, pedidos persistidos, interface de checkout e observabilidade para demonstrar orquestração SAGA e publicação de eventos por outbox.
 
 > **Projeto demonstrativo independente:** a paleta é inspirada no Mercado Livre, mas o projeto não possui vínculo oficial. Estoque, pagamento, estorno e envio são simulados.
 
@@ -44,11 +44,11 @@ Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka
 
 ## 🎥 Demonstração em Ação
 
-Os GIFs mostram capturas da interface atual com dados simulados; não são gravações contínuas nem demonstram a autenticação ou o funcionamento real do backend. Para o fluxo completo, consulte o diagrama de arquitetura abaixo.
+Os GIFs mostram capturas ilustrativas da interface atual com dados simulados; não são gravações contínuas nem demonstram a autenticação ou o funcionamento real do backend. Para o fluxo completo, consulte o diagrama de arquitetura abaixo.
 
 ### Checkout e acompanhamento
 
-Capturas ilustrativas do envio de checkout, acompanhamento e histórico:
+Capturas ilustrativas do checkout, acompanhamento e página Sobre:
 
 ![Demonstração da interface de checkout e acompanhamento](docs/demo-checkout-interface.gif)
 
@@ -140,6 +140,7 @@ O comando preserva os volumes existentes. A senha é obrigatória e não deve se
 |---|---|
 | Interface de checkout | http://localhost:8080/checkout.html |
 | Dashboard de saúde | http://localhost:8080/dashboard.html |
+| Sobre o projeto | http://localhost:8080/sobre.html |
 | Temporal UI | http://localhost:8233 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
