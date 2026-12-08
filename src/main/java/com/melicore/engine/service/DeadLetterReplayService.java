@@ -55,6 +55,8 @@ public class DeadLetterReplayService {
                     KafkaTopicConfig.ORDERS_EVENTS_TOPIC, record.key(), record.value());
             copyHeader(record, replay, PaymentProjectionService.EVENT_ID_HEADER);
             copyHeader(record, replay, PaymentProjectionService.EVENT_TYPE_HEADER);
+            copyHeader(record, replay, "traceparent");
+            copyHeader(record, replay, "tracestate");
             kafka.send(replay).get(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

@@ -15,6 +15,7 @@ Protótipo de checkout assíncrono com Spring Boot, Temporal, PostgreSQL e Kafka
 - [Estrutura do projeto](#estrutura-do-projeto)
 - [Demonstração em ação](#-demonstração-em-ação)
 - [Arquitetura](#arquitetura)
+- [Trade-offs arquiteturais](#trade-offs-arquiteturais)
 - [Execução](#execução)
 - [API de checkout](#api-de-checkout)
 - [Eventos e operação da DLQ](#eventos-e-operação-da-dlq)
@@ -85,6 +86,11 @@ flowchart LR
     API -->|resumo de saúde e métricas| D[Dashboard]
     M[Prometheus] -->|coleta métricas| API
     G[Grafana] -->|consulta métricas| M
+    API -.->|traces OTLP| J[Jaeger]
+    R -.->|traces OTLP| J
+    W -.->|traces OTLP| J
+    P -.->|traces OTLP| J
+    L -.->|traces OTLP| J
 ```
 
 1. A API autentica a conta local e registra o pedido e a chave de idempotência no PostgreSQL. Ela retorna `202 Accepted` e o endereço de consulta.
@@ -94,7 +100,20 @@ flowchart LR
 5. O consumidor valida e deduplica os eventos, mantendo uma projeção persistente de pagamentos. Falhas após novas tentativas vão para a DLQ; o replay é manual.
 6. A interface consulta o pedido e seu histórico no banco. O dashboard consulta o resumo de observabilidade; Prometheus e Grafana permitem acompanhar métricas históricas. A projeção é interna e não é exibida nessa interface.
 
-**Tecnologias:** Java 21, Spring Boot, Temporal SDK, PostgreSQL, Flyway, Kafka, Resilience4j, Actuator, Micrometer, Prometheus, Grafana, JUnit, JaCoCo e k6.
+**Tecnologias:** Java 21, Spring Boot, Temporal SDK, PostgreSQL, Flyway, Kafka, Resilience4j, Actuator, Micrometer, OpenTelemetry, Jaeger, Prometheus, Grafana, JUnit, JaCoCo e k6.
+
+## Trade-offs arquiteturais
+
+| Decisão | Benefício | Custo e limite |
+|---|---|---|
+| Checkout assíncrono com Temporal | Desacopla a resposta HTTP das etapas e permite retentativas e compensações. | Exige acompanhamento posterior, operação do Temporal e retenção adequada do histórico; o caso `PENDING` sem histórico permanece ambíguo. |
+| Pedido e evento na outbox em uma transação | Evita confirmar localmente uma aprovação ou estorno sem registrar seu evento. | O polling adiciona latência e não coordena múltiplas instâncias; PostgreSQL e Kafka não formam uma transação única. |
+| Entrega at-least-once e consumidor idempotente | Permite repetir publicações e protege a projeção local contra duplicatas. | Há consistência eventual e possível duplicação; efeitos externos ainda precisam de idempotência própria. |
+| Bloqueio pessimista por pedido | Serializa tentativas locais de pagamento e reconciliação. | Mantém a transação e o bloqueio durante a chamada simulada, reduzindo concorrência; não resolve falhas entre provedor e commit. |
+| DLQ com replay manual | Preserva mensagens problemáticas e exige intervenção deliberada. | Demanda monitoramento e operação humana; replay sem correção pode falhar novamente e não possui auditoria ou papéis dedicados. |
+| Contexto W3C persistido com pedido e evento | Conecta spans através dos intervalos assíncronos e de reinicializações. | Acrescenta metadados ao banco e acopla a correlação à retenção dos registros; mensagens legadas sem contexto iniciam novo trace. |
+| Jaeger local em memória | Permite inspecionar traces sem infraestrutura adicional. | Traces são voláteis; amostragem, exportação em lote e falhas do coletor podem deixar rastros incompletos. |
+| Integrações e segurança demonstrativas | Facilita execução e aprendizado sem dependência de provedores reais. | Não representa cobrança, estorno, estoque ou logística reais, nem oferece identidade, autorização e isolamento adequados à produção. |
 
 ## Execução
 
@@ -125,6 +144,7 @@ O comando preserva os volumes existentes. A senha é obrigatória e não deve se
 | Temporal UI | http://localhost:8233 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
+| Jaeger (traces locais) | http://localhost:16686 |
 
 O Grafana é provisionado com o dashboard **MeliCore Checkout Engine**. PostgreSQL, Kafka, Zookeeper e Temporal também são iniciados pelo Compose.
 
@@ -223,6 +243,14 @@ Invoke-WebRequest -Method Post -Uri "http://localhost:8080/api/v1/admin/dlq/repl
 
 O dashboard atualiza a cada cinco segundos. As métricas incluem checkouts aceitos, pagamentos por resultado, eventos da outbox e backlog pendente. O health da outbox sinaliza `DOWN` acima de `melicore.outbox.max-pending` (padrão: 1000).
 
+### Tracing distribuído
+
+No Compose, o checkout envia spans via OTLP ao Jaeger local. Acesse `http://localhost:16686`, selecione o serviço `melicore-checkout-engine` e busque os traces após criar um checkout. O fluxo instrumentado inclui `checkout.request`, `checkout.workflow.start`, `checkout.payment` ou `checkout.refund`, `outbox.publish` e `payment.project`. Os dois últimos usam os cabeçalhos W3C `traceparent` e `tracestate` no Kafka; o replay da DLQ preserva esses cabeçalhos.
+
+Como o pedido é processado depois da resposta HTTP, o contexto W3C é armazenado no pedido e no evento da outbox. O início do workflow atualiza o contexto do pedido, usado depois pelas atividades de pagamento; isso **não** instrumenta internamente o servidor Temporal, as atividades de estoque e envio ou as consultas SQL. Pedidos e eventos anteriores à migração, sem contexto, iniciam traces independentes. Requisições repetidas pela mesma chave mantêm o contexto do pedido original.
+
+O projeto não adiciona dados de cliente, valores ou credenciais aos atributos dos spans, nem propaga baggage. Cabeçalhos `tracestate` recebidos de clientes externos são metadados fornecidos por terceiros e podem conter informações arbitrárias: não os considere confiáveis. O Jaeger usa memória, não tem autenticação e deve ser usado apenas localmente; os traces desaparecem ao reiniciar. A exportação em lote é assíncrona, portanto pode levar alguns instantes e não é garantida em falhas ou encerramentos abruptos.
+
 ## Testes e cobertura
 
 ```bash
@@ -258,7 +286,7 @@ O script usa até 50 usuários virtuais. Isso não comprova uma capacidade de pr
 - O poller não coordena a seleção da outbox entre múltiplas instâncias; executá-las simultaneamente pode aumentar as publicações duplicadas.
 - A migração marca como aprovados pedidos antigos com evento de aprovação na outbox; ela não reconstrói estornos simulados anteriores nem a projeção histórica. Eventos já removidos do Kafka pela retenção não serão automaticamente reprojetados.
 - A publicação na DLQ marca o evento da outbox como processado; o diagnóstico e o replay são manuais. Não há gestão de permissões de operador, auditoria de replay ou política automatizada de retenção e tratamento da DLQ.
-- O SDK OpenTelemetry e o exportador OTLP estão configurados, mas o Compose não inclui coletor e o código não demonstra propagação de traces ponta a ponta.
+- A instrumentação é limitada aos pontos descritos na seção de tracing; não representa todos os componentes e chamadas internas do fluxo. Não há retenção durável, TLS ou controle de acesso no Jaeger local.
 - A interface demonstra o fluxo: não há catálogo, cadastro individual de clientes ou integração real com serviços de pagamento, estoque e logística.
 
 ## Caminho para produção
@@ -269,7 +297,7 @@ Este projeto é didático e **não está pronto para produção**. Antes de uma 
 2. Integrar provedores reais com chaves de idempotência, reconciliação de resultados incertos e compensações verificáveis; revisar o bloqueio e as transações em chamadas externas.
 3. Projetar retenção, auditoria, monitoramento e procedimentos controlados de DLQ e replay; definir reconstrução da projeção e tratamento de eventos históricos.
 4. Dimensionar retenção e recuperação do Temporal, incluindo o caso ambíguo de pedidos `PENDING`, e validar migrações e backfill em dados representativos.
-5. Adicionar tracing distribuído, alertas, objetivos de serviço, testes de carga e de falhas, backups e recuperação testados.
+5. Ampliar e proteger o tracing, definir amostragem e retenção, além de alertas, objetivos de serviço, testes de carga e de falhas, backups e recuperação testados.
 6. Planejar implantação gradual, rollback, segurança da infraestrutura e revisão operacional independente.
 
 ## Solução de problemas

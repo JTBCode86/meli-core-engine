@@ -29,6 +29,10 @@ public class CheckoutOrder {
     private String status;
     @Column(name = "payment_status", nullable = false, length = 16)
     private String paymentStatus = "PENDING";
+    @Column(length = 55)
+    private String traceparent;
+    @Column(length = 512)
+    private String tracestate;
     @Column(columnDefinition = "text")
     private String result;
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -54,9 +58,13 @@ public class CheckoutOrder {
     public BigDecimal getAmount() { return amount; }
     public String getStatus() { return status; }
     public String getPaymentStatus() { return paymentStatus; }
+    public String getTraceparent() { return traceparent; }
+    public String getTracestate() { return tracestate; }
     public String getResult() { return result; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setStatus(String status) { this.status = status; }
     public void setPaymentStatus(String paymentStatus) { this.paymentStatus = paymentStatus; }
+    public void setTraceparent(String traceparent) { this.traceparent = traceparent; }
+    public void setTracestate(String tracestate) { this.tracestate = tracestate; }
     public void setResult(String result) { this.result = result; }
 }

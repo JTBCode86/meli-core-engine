@@ -7,6 +7,7 @@ import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentGatewayService;
+import io.opentelemetry.api.OpenTelemetry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -29,7 +30,8 @@ class OrderActivitiesImplTest {
     private final OutboxRepository outbox = mock(OutboxRepository.class);
     private final CheckoutOrderRepository orders = mock(CheckoutOrderRepository.class);
     private final CheckoutMetrics metrics = mock(CheckoutMetrics.class);
-    private final OrderActivitiesImpl activities = new OrderActivitiesImpl(gateway, outbox, orders, metrics, new ObjectMapper());
+    private final OrderActivitiesImpl activities = new OrderActivitiesImpl(
+            gateway, outbox, orders, metrics, new ObjectMapper(), OpenTelemetry.noop().getTracer("test"));
     private CheckoutOrder order;
     private String id;
 

@@ -83,7 +83,7 @@ services:
       - SPRING_DATASOURCE_PASSWORD=password
       - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - TEMPORAL_TARGET=temporal:7233
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
       - MELICORE_DEMO_USERNAME=${MELICORE_DEMO_USERNAME:-demo}
       - MELICORE_DEMO_PASSWORD=${MELICORE_DEMO_PASSWORD:?Defina MELICORE_DEMO_PASSWORD antes de iniciar}
       - JAVA_TOOL_OPTIONS=-Dspring.kafka.bootstrap-servers=kafka:29092 -Dtemporal.target=temporal:7233   
@@ -120,6 +120,15 @@ services:
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+    networks:
+      - melicore-net
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "127.0.0.1:16686:16686"
     networks:
       - melicore-net
 

@@ -50,6 +50,8 @@ class DeadLetterReplayServiceTest {
         ConsumerRecord<String, String> record = new ConsumerRecord<>(partition.topic(), 0, 3, "order", "{}");
         record.headers().add(PaymentProjectionService.EVENT_ID_HEADER, "event".getBytes(StandardCharsets.UTF_8));
         record.headers().add(PaymentProjectionService.EVENT_TYPE_HEADER, "type".getBytes(StandardCharsets.UTF_8));
+        record.headers().add("traceparent", "trace-context".getBytes(StandardCharsets.UTF_8));
+        record.headers().add("tracestate", "vendor=value".getBytes(StandardCharsets.UTF_8));
         when(consumer.poll(any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(partition, List.of(record))));
     }
 
@@ -66,6 +68,8 @@ class DeadLetterReplayServiceTest {
         assertThat(sent.value()).isEqualTo("{}");
         assertThat(new String(sent.headers().lastHeader(PaymentProjectionService.EVENT_ID_HEADER).value(), StandardCharsets.UTF_8))
                 .isEqualTo("event");
+        assertThat(new String(sent.headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8)).isEqualTo("trace-context");
+        assertThat(new String(sent.headers().lastHeader("tracestate").value(), StandardCharsets.UTF_8)).isEqualTo("vendor=value");
         verify(consumer).seek(partition, 3);
         verify(consumer).close();
     }

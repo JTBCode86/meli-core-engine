@@ -50,17 +50,16 @@ class ConfigTest {
     }
 
     @Test
-    void openTelemetryBeansAreCreatedEvenWhenGlobalIsAlreadyRegistered() {
+    void openTelemetryBeansCanBeCreatedAndClosed() {
         OpenTelemetryConfig config = new OpenTelemetryConfig();
         ReflectionTestUtils.setField(config, "otlpEndpoint", "http://localhost:4317");
 
-        OpenTelemetry first = config.openTelemetry();
-        OpenTelemetry second = config.openTelemetry();
-        Tracer tracer = config.tracer(second);
-
-        assertThat(first).isNotNull();
-        assertThat(second).isNotNull();
-        assertThat(tracer).isNotNull();
+        try (var first = config.openTelemetry(); var second = config.openTelemetry()) {
+            Tracer tracer = config.tracer(second);
+            assertThat(first).isNotNull();
+            assertThat(tracer).isNotNull();
+            assertThat(config.checkoutTracingFilter(tracer)).isNotNull();
+        }
     }
 
     @Test

@@ -32,6 +32,10 @@ public class OutboxEvent {
     // Campo de controlo para o Outbox Poller
     @Column(name = "processed", nullable = false)
     private boolean processed = false;
+    @Column(length = 55)
+    private String traceparent;
+    @Column(length = 512)
+    private String tracestate;
 
     // Construtores
     public OutboxEvent() {}
@@ -99,4 +103,9 @@ public class OutboxEvent {
     public void setProcessed(boolean processed) {
         this.processed = processed;
     }
+
+    public String getTraceparent() { return traceparent; }
+    public String getTracestate() { return tracestate; }
+    public void setTraceparent(String traceparent) { this.traceparent = traceparent; }
+    public void setTracestate(String tracestate) { this.tracestate = tracestate; }
 }

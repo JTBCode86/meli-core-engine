@@ -8,6 +8,8 @@ import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentGatewayService;
 import com.melicore.engine.service.CheckoutReconciler;
 import io.temporal.client.WorkflowClient;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Tracer;
 import io.temporal.client.WorkflowClientOptions;
 import io.temporal.api.common.v1.WorkflowType;
 import io.temporal.api.enums.v1.WorkflowExecutionStatus;
@@ -55,6 +57,7 @@ class OrderPaymentTransactionTest {
     @TestConfiguration
     static class JsonConfig {
         @Bean ObjectMapper objectMapper() { return new ObjectMapper(); }
+        @Bean Tracer tracer() { return OpenTelemetry.noop().getTracer("test"); }
     }
 
     @Autowired OrderActivitiesImpl activities;
@@ -118,7 +121,7 @@ class OrderPaymentTransactionTest {
         unknown.setStatus("FAILED");
         orders.saveAndFlush(unknown);
         CheckoutReconciler reconciler = new CheckoutReconciler(orders, org.mockito.Mockito.mock(WorkflowClient.class),
-                transactions, activities);
+                transactions, activities, OpenTelemetry.noop().getTracer("test"));
 
         doThrow(new IllegalStateException("database failure")).when(outbox).save(any());
         assertThatThrownBy(reconciler::reconcile).hasMessage("database failure");
@@ -162,7 +165,8 @@ class OrderPaymentTransactionTest {
                 .setStatus(WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_FAILED).build();
         when(blockingStub.describeWorkflowExecution(any())).thenReturn(
                         DescribeWorkflowExecutionResponse.newBuilder().setWorkflowExecutionInfo(info).build());
-        CheckoutReconciler reconciler = new CheckoutReconciler(orders, client, transactions, activities);
+        CheckoutReconciler reconciler = new CheckoutReconciler(orders, client, transactions, activities,
+                OpenTelemetry.noop().getTracer("test"));
         var executor = Executors.newFixedThreadPool(2);
         try {
             var payment = executor.submit(() -> activities.processPayment(id, 10.0));

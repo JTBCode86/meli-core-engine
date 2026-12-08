@@ -3,6 +3,7 @@ package com.melicore.engine.scheduler;
 import com.melicore.engine.config.KafkaTopicConfig;
 import com.melicore.engine.domain.OutboxEvent;
 import com.melicore.engine.observability.CheckoutMetrics;
+import com.melicore.engine.observability.TraceContext;
 import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentProjectionService;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -13,6 +14,10 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
 
 import java.util.List;
 import java.nio.charset.StandardCharsets;
@@ -28,12 +33,14 @@ public class OutboxPoller {
     private final OutboxRepository outboxRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final CheckoutMetrics metrics;
+    private final Tracer tracer;
 
     public OutboxPoller(OutboxRepository outboxRepository, KafkaTemplate<String, String> kafkaTemplate,
-                        CheckoutMetrics metrics) {
+                        CheckoutMetrics metrics, Tracer tracer) {
         this.outboxRepository = outboxRepository;
         this.kafkaTemplate = kafkaTemplate;
         this.metrics = metrics;
+        this.tracer = tracer;
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -66,11 +73,17 @@ public class OutboxPoller {
     }
 
     private boolean publish(OutboxEvent event, String topic) {
+        return TraceContext.inSpan(tracer, "outbox.publish", SpanKind.PRODUCER,
+                TraceContext.extract(event.getTraceparent(), event.getTracestate()), () -> publishRecord(event, topic));
+    }
+
+    private boolean publishRecord(OutboxEvent event, String topic) {
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, event.getAggregateId(), event.getPayload());
         record.headers().add(PaymentProjectionService.EVENT_ID_HEADER,
                 event.getId().toString().getBytes(StandardCharsets.UTF_8));
         record.headers().add(PaymentProjectionService.EVENT_TYPE_HEADER,
                 event.getEventType().getBytes(StandardCharsets.UTF_8));
+        TraceContext.inject(record.headers());
         try {
             kafkaTemplate.send(record).get(10, TimeUnit.SECONDS);
             return true;
@@ -78,6 +91,7 @@ public class OutboxPoller {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Publicação interrompida", e);
         } catch (ExecutionException | TimeoutException | KafkaException e) {
+            Span.current().setStatus(StatusCode.ERROR);
             log.error("[OUTBOX POLLER] Falha ao publicar evento {} em {}", event.getId(), topic, e);
             return false;
         }

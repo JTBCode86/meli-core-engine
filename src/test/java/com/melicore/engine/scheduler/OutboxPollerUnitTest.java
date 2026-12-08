@@ -5,6 +5,7 @@ import com.melicore.engine.domain.OutboxEvent;
 import com.melicore.engine.observability.CheckoutMetrics;
 import com.melicore.engine.repository.OutboxRepository;
 import com.melicore.engine.service.PaymentProjectionService;
+import io.opentelemetry.api.OpenTelemetry;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -26,7 +27,7 @@ class OutboxPollerUnitTest {
     private final OutboxRepository repository = mock(OutboxRepository.class);
     private final KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
     private final CheckoutMetrics metrics = mock(CheckoutMetrics.class);
-    private final OutboxPoller poller = new OutboxPoller(repository, kafka, metrics);
+    private final OutboxPoller poller = new OutboxPoller(repository, kafka, metrics, OpenTelemetry.noop().getTracer("test"));
 
     private static OutboxEvent event() {
         return new OutboxEvent("ORDER", "agg-1", "PAYMENT_APPROVED", "{}");

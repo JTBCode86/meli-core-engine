@@ -1,6 +1,7 @@
 package com.melicore.engine.service;
 
 import com.melicore.engine.domain.CheckoutOrder;
+import com.melicore.engine.observability.TraceContext;
 import com.melicore.engine.repository.CheckoutOrderRepository;
 import com.melicore.engine.saga.OrderActivities;
 import com.melicore.engine.saga.OrderWorkflow;
@@ -14,6 +15,8 @@ import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import io.temporal.client.WorkflowOptions;
 import io.temporal.client.WorkflowServiceException;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.Tracer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -33,13 +36,15 @@ public class CheckoutReconciler {
     private final WorkflowClient client;
     private final TransactionTemplate transactions;
     private final OrderActivities activities;
+    private final Tracer tracer;
 
     public CheckoutReconciler(CheckoutOrderRepository repository, WorkflowClient client, TransactionTemplate transactions,
-                              OrderActivities activities) {
+                              OrderActivities activities, Tracer tracer) {
         this.repository = repository;
         this.client = client;
         this.transactions = transactions;
         this.activities = activities;
+        this.tracer = tracer;
     }
 
     @Scheduled(fixedDelayString = "${melicore.checkout.reconciler.delay-ms:5000}")
@@ -107,8 +112,15 @@ public class CheckoutReconciler {
                     .build();
             OrderWorkflow workflow = client.newWorkflowStub(OrderWorkflow.class, options);
             try {
-                WorkflowClient.start(workflow::processOrder, order.getId().toString(), order.getProductId(),
-                        order.getQuantity(), order.getAmount().doubleValue());
+                TraceContext.inSpan(tracer, "checkout.workflow.start", SpanKind.CLIENT,
+                        TraceContext.extract(order.getTraceparent(), order.getTracestate()), () -> {
+                            WorkflowClient.start(workflow::processOrder, order.getId().toString(), order.getProductId(),
+                                    order.getQuantity(), order.getAmount().doubleValue());
+                            var trace = TraceContext.capture();
+                            order.setTraceparent(trace.traceparent());
+                            order.setTracestate(trace.tracestate());
+                            return null;
+                        });
             } catch (WorkflowExecutionAlreadyStarted alreadyStarted) {
                 log.info("Workflow {} já iniciado; reconciliando na próxima execução", workflowId);
             }

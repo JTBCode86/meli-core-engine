@@ -34,6 +34,14 @@ class CheckoutMigrationPostgresTest {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getString(1)).isEqualTo("PENDING");
             }
+            try (var rows = statement.executeQuery("SELECT traceparent, tracestate FROM outbox_events")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isNull();
+                assertThat(rows.getString(2)).isNull();
+            }
+            assertThat(statement.executeUpdate("UPDATE checkout_orders SET traceparent = "
+                    + "'00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', tracestate = 'vendor=value' "
+                    + "WHERE id = '00000000-0000-0000-0000-000000000001'")).isEqualTo(1);
             String insert = "INSERT INTO checkout_orders "
                     + "(id, owner, idempotency_key, product_id, quantity, amount, status, created_at) VALUES "
                     + "(gen_random_uuid(), 'alice', 'key', 'product', 1, 10.00, 'PENDING', CURRENT_TIMESTAMP)";
