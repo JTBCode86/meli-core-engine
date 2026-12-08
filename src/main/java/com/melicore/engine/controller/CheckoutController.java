@@ -1,113 +1,92 @@
 package com.melicore.engine.controller;
 
-import com.melicore.engine.observability.CheckoutMetrics;
-import com.melicore.engine.saga.OrderWorkflow;
-import io.grpc.Status;
-import io.grpc.StatusRuntimeException;
-import io.temporal.api.common.v1.WorkflowExecution;
-import io.temporal.api.enums.v1.WorkflowExecutionStatus;
-import io.temporal.api.workflowservice.v1.DescribeWorkflowExecutionRequest;
-import io.temporal.client.WorkflowClient;
-import io.temporal.client.WorkflowOptions;
+import com.melicore.engine.domain.CheckoutOrder;
+import com.melicore.engine.service.CheckoutOrderService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.net.URI;
-import java.util.Optional;
+import java.security.Principal;
+import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/v1/checkout")
 public class CheckoutController {
-
-    private final WorkflowClient workflowClient;
-    private final CheckoutMetrics metrics;
     private static final Pattern ORDER_ID = Pattern.compile(
             "order-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._~-]{1,128}");
+    private final CheckoutOrderService orders;
 
-    public CheckoutController(WorkflowClient workflowClient, CheckoutMetrics metrics) {
-        this.workflowClient = workflowClient;
-        this.metrics = metrics;
+    public CheckoutController(CheckoutOrderService orders) {
+        this.orders = orders;
     }
 
-    // Record para mapear corretamente o JSON enviado pelo k6
     public record CheckoutRequest(
-            @Positive Double amount,
+            @DecimalMin(value = "0.01") @Digits(integer = 10, fraction = 2) BigDecimal amount,
             String customerId,
-            String productId,
+            @Size(min = 1, max = 100) String productId,
             @Positive Integer quantity
     ) {}
 
-    @PostMapping
-    public ResponseEntity<String> processCheckout(@Valid @RequestBody CheckoutRequest request) {
-        
-        String orderId = UUID.randomUUID().toString();
-
-        // Configuração das opções do Workflow no Temporal
-        WorkflowOptions options = WorkflowOptions.newBuilder()
-                .setTaskQueue("CHECKOUT_TASK_QUEUE")
-                .setWorkflowId("order-" + orderId)
-                .build();
-
-        // Cria o stub do Workflow SAGA
-        OrderWorkflow workflow = workflowClient.newWorkflowStub(OrderWorkflow.class, options);
-
-        // DISPARA O WORKFLOW DE FORMA ASSÍNCRONA (Não bloqueia a thread HTTP!)
-        WorkflowExecution execution = WorkflowClient.start(
-                workflow::processOrder,
-                orderId,
-                request.productId() != null ? request.productId() : "PROD-MELI-01",
-                request.quantity() != null ? request.quantity() : 1,
-                request.amount() != null ? request.amount() : 150.00
-        );
-
-        metrics.checkoutAccepted();
-
-        // Retorna imediatamente 202 Accepted com o ID do workflow gerado
-        return ResponseEntity.accepted()
-                .location(URI.create("/api/v1/checkout/" + execution.getWorkflowId()))
-                .body("SUCCESS: Workflow started with ID " + execution.getWorkflowId());
+    public record CheckoutStatus(String workflowId, String status, String result, String productId,
+                                 int quantity, BigDecimal amount, LocalDateTime createdAt) {
+        static CheckoutStatus from(CheckoutOrder order) {
+            return new CheckoutStatus("order-" + order.getId(), order.getStatus(), order.getResult(),
+                    order.getProductId(), order.getQuantity(), order.getAmount(), order.getCreatedAt());
+        }
     }
 
-    public record CheckoutStatus(String workflowId, String status, String result) {}
+    @PostMapping
+    public ResponseEntity<String> processCheckout(@Valid @RequestBody CheckoutRequest request,
+                                                   @RequestHeader("Idempotency-Key") String key,
+                                                   Principal principal) {
+        if (!IDEMPOTENCY_KEY.matcher(key).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chave de idempotência inválida");
+        }
+        String productId = request.productId() == null ? "PROD-MELI-01" : request.productId().trim();
+        if (productId.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Produto inválido");
+        }
+        CheckoutOrder order = orders.create(principal.getName(), key, productId,
+                request.quantity() == null ? 1 : request.quantity(),
+                request.amount() == null ? new BigDecimal("150.00") : request.amount());
+        String workflowId = "order-" + order.getId();
+        return ResponseEntity.accepted().location(URI.create("/api/v1/checkout/" + workflowId))
+                .body("SUCCESS: Checkout accepted with ID " + workflowId);
+    }
 
     @GetMapping("/{workflowId}")
-    public CheckoutStatus getCheckout(@PathVariable String workflowId) {
+    public CheckoutStatus getCheckout(@PathVariable String workflowId, Principal principal) {
         if (!ORDER_ID.matcher(workflowId).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Identificador de checkout inválido");
         }
+        return CheckoutStatus.from(orders.find(principal.getName(), UUID.fromString(workflowId.substring(6))));
+    }
 
-        var request = DescribeWorkflowExecutionRequest.newBuilder()
-                .setNamespace(workflowClient.getOptions().getNamespace())
-                .setExecution(WorkflowExecution.newBuilder().setWorkflowId(workflowId))
-                .build();
-
-        try {
-            var execution = workflowClient.getWorkflowServiceStubs().blockingStub()
-                    .describeWorkflowExecution(request).getWorkflowExecutionInfo();
-            if (!"OrderWorkflow".equals(execution.getType().getName())) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Checkout não encontrado");
-            }
-            WorkflowExecutionStatus status = execution.getStatus();
-            if (status == WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_COMPLETED) {
-                String result = workflowClient.newUntypedWorkflowStub(
-                        execution.getExecution(), Optional.of("OrderWorkflow")).getResult(String.class);
-                return new CheckoutStatus(workflowId, result.startsWith("SUCCESS") ? "SUCCEEDED" : "REJECTED", result);
-            }
-            if (status == WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING) {
-                return new CheckoutStatus(workflowId, "PROCESSING", null);
-            }
-            return new CheckoutStatus(workflowId, "FAILED", null);
-        } catch (StatusRuntimeException e) {
-            if (e.getStatus().getCode() == Status.Code.NOT_FOUND) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Checkout não encontrado", e);
-            }
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Temporal indisponível", e);
+    @GetMapping
+    public Page<CheckoutStatus> history(Principal principal, @RequestParam(defaultValue = "0") int page) {
+        if (page < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Página inválida");
         }
+        return orders.history(principal.getName(), PageRequest.of(page, 20)).map(CheckoutStatus::from);
     }
 }

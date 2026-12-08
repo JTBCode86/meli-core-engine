@@ -70,6 +70,11 @@
         <strong>Aguardando consulta</strong>
         <p>Após enviar um checkout, o acompanhamento será iniciado automaticamente.</p>
       </div>
+      <section class="card" style="margin-top:24px">
+        <h2>Últimos checkouts</h2>
+        <p class="hint">Pedidos persistidos para a conta local.</p>
+        <div id="history" aria-live="polite">Carregando...</div>
+      </section>
     </section>
   </div>
   <footer>Projeto demonstrativo independente, sem vínculo oficial com o Mercado Livre.</footer>
@@ -82,6 +87,31 @@ const workflowInput = document.getElementById('workflow');
 const submit = document.getElementById('submit');
 let timer;
 let generation = 0;
+const pendingStorageKey = 'melicore-pending-checkout';
+
+async function loadHistory() {
+  const history = document.getElementById('history');
+  try {
+    const response = await fetch('/api/v1/checkout');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const page = await response.json();
+    history.replaceChildren();
+    if (!page.content.length) {
+      history.textContent = 'Nenhum checkout registrado.';
+      return;
+    }
+    page.content.forEach(order => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = order.workflowId + ' — ' + order.status;
+      button.addEventListener('click', () => startTracking(order.workflowId));
+      history.appendChild(button);
+    });
+  } catch (error) {
+    history.textContent = 'Falha ao carregar o histórico: ' + error.message;
+  }
+}
 
 function showStatus(title, detail, isError = false) {
   statusBox.className = isError ? 'status error' : 'status';
@@ -110,10 +140,11 @@ async function track(id, current) {
     }
     const data = await response.json();
     if (current !== generation) return;
-    const titles = { PROCESSING: 'Em processamento', SUCCEEDED: 'Concluído', REJECTED: 'Não aprovado', FAILED: 'Processamento encerrado com falha' };
+    const titles = { PENDING: 'Aguardando processamento', PROCESSING: 'Em processamento', SUCCEEDED: 'Concluído', REJECTED: 'Não aprovado', FAILED: 'Processamento encerrado com falha', UNKNOWN: 'Status requer verificação' };
     if (!Object.hasOwn(titles, data.status)) throw new Error('Status desconhecido recebido do servidor.');
-    showStatus(titles[data.status], data.result || id, data.status === 'REJECTED' || data.status === 'FAILED');
-    if (data.status === 'PROCESSING') timer = setTimeout(() => track(id, current), 3000);
+    showStatus(titles[data.status], data.result || id, ['REJECTED', 'FAILED', 'UNKNOWN'].includes(data.status));
+    if (data.status === 'PENDING' || data.status === 'PROCESSING') timer = setTimeout(() => track(id, current), 3000);
+    else loadHistory();
   } catch (error) {
     if (current === generation) showStatus('Falha na consulta', error.message, true);
   }
@@ -131,16 +162,25 @@ checkoutForm.addEventListener('submit', async event => {
   submit.disabled = true;
   showStatus('Enviando checkout...', 'Aguarde a resposta da API.');
   try {
+    const payload = JSON.stringify({ productId:product, quantity:Number(document.getElementById('quantity').value), amount:Number(document.getElementById('amount').value) });
+    const saved = JSON.parse(sessionStorage.getItem(pendingStorageKey) || 'null');
+    const pending = saved && saved.payload === payload ? saved : { payload, key:crypto.randomUUID() };
+    sessionStorage.setItem(pendingStorageKey, JSON.stringify(pending));
+    const csrfResponse = await fetch('/api/v1/csrf');
+    if (!csrfResponse.ok) throw new Error('Não foi possível obter o token de segurança (HTTP ' + csrfResponse.status + ').');
+    const csrf = await csrfResponse.json();
     const response = await fetch('/api/v1/checkout', {
       method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ productId:product, quantity:Number(document.getElementById('quantity').value), amount:Number(document.getElementById('amount').value) })
+      headers:{ 'Content-Type':'application/json', 'Idempotency-Key':pending.key, [csrf.headerName]:csrf.token },
+      body:pending.payload
     });
     if (!response.ok) throw new Error('Não foi possível iniciar o checkout (HTTP ' + response.status + ').');
     const location = response.headers.get('Location');
     if (!location || !location.startsWith('/api/v1/checkout/order-')) {
       throw new Error('Checkout aceito, mas a API não retornou o endereço de acompanhamento.');
     }
+    sessionStorage.removeItem(pendingStorageKey);
+    loadHistory();
     if (current === generation) startTracking(location.substring('/api/v1/checkout/'.length));
   } catch (error) {
     if (current === generation) showStatus('Falha no envio', error.message, true);
@@ -153,6 +193,7 @@ statusForm.addEventListener('submit', event => {
   event.preventDefault();
   startTracking(workflowInput.value.trim());
 });
+loadHistory();
 </script>
 </body>
 </html>
